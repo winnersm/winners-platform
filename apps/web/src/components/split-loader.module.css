@@ -75,13 +75,49 @@
   transform: scaleX(0);
   background: linear-gradient(90deg, transparent, #fff 16%, #fff 84%, transparent);
   box-shadow: 0 0 8px 1px rgba(205, 218, 255, 0.9);
+  /* el motor solo marca el objetivo; el compositor lo suaviza */
+  transition: transform 0.45s cubic-bezier(0.2, 0.7, 0.3, 1);
+}
+
+/*
+ * Contenedores de recorte de la entrada: el borde con overflow oculto queda en
+ * la grieta (clipA: de -100 % a 50 % de alto; clipB: de 50 % a 200 %). Dentro,
+ * .layer recupera las coordenadas de la pantalla. El motor los mueve con
+ * transform para que el recorte no obligue a repintar.
+ */
+.clip {
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: 150%;
+  overflow: hidden;
+  pointer-events: none;
+  will-change: transform;
+}
+
+.clipA {
+  bottom: 50%;
+}
+
+.clipB {
+  top: 50%;
 }
 
 .layer {
   position: absolute;
-  inset: 0;
+  left: 0;
+  right: 0;
+  height: 66.6667%; /* = alto de la pantalla */
   pointer-events: none;
-  perspective: 760px;
+  will-change: transform;
+}
+
+.clipA .layer {
+  top: 66.6667%;
+}
+
+.clipB .layer {
+  top: -33.3333%;
 }
 
 .glyph {
@@ -105,6 +141,15 @@
 
 .ghost {
   opacity: 0;
+}
+
+/* Modo ligero (equipos con poca GPU): sin fusión de capas ni sombra en las letras. */
+.lite .glow {
+  mix-blend-mode: normal;
+}
+
+.lite .main {
+  filter: none;
 }
 
 .defs {
