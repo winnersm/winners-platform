@@ -204,7 +204,11 @@ model BusinessManager {
   id             String      @id @default(cuid())
   name           String
   bmIdMeta       String
+  /// ID que devuelve /me con el token: identifica el token (clave única).
   systemUserId   String      @unique
+  /// ID real del System User en el BM (Configuración del negocio). /me con un
+  /// token de System User da otro ID; este sale de /{bm}/system_users o a mano.
+  systemUserBmId String?
   /// AES-256-GCM con la misma clave maestra que core.Secret
   encryptedToken String
   tokenLast4     String?

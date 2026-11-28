@@ -9,6 +9,7 @@ interface BM {
   name: string;
   bmIdMeta: string;
   systemUserId: string;
+  systemUserBmId?: string | null;
   status: string;
   tokenLast4?: string | null;
   updatedAt: Date;

@@ -5,7 +5,7 @@ import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { z } from "zod";
 import { toast } from "sonner";
-import { Plus, Trash2, CheckCircle, XCircle, RefreshCw, RotateCcw, AlertTriangle, Pencil } from "lucide-react";
+import { Plus, Trash2, CheckCircle, XCircle, RefreshCw, RotateCcw, AlertTriangle, Pencil, Download } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -21,6 +21,7 @@ interface BM {
   name: string;
   bmIdMeta: string;
   systemUserId: string;
+  systemUserBmId?: string | null;
   status: string;
   tokenLast4?: string | null;
   updatedAt: Date | string;
@@ -33,11 +34,23 @@ const schema = z.object({
   name: z.string().min(1, "Nombre requerido"),
   bmIdMeta: z.string().min(1, "BM ID requerido"),
   token: z.string().min(10, "Token requerido"),
+  systemUserBmId: z.string().trim().regex(/^\d*$/, "Solo dígitos").optional(),
 });
 type FormData = z.infer<typeof schema>;
 
 const fmtDate = (d: Date | string | null | undefined) =>
   d ? new Date(d).toLocaleString("es-ES", { dateStyle: "medium", timeStyle: "short" }) : "—";
+
+/** «System User: …» con el ID real del BM; el de /me del token queda en el tooltip. */
+function SystemUserLabel({ bm }: { bm: BM }) {
+  return bm.systemUserBmId ? (
+    <span title={`ID del token (/me): ${bm.systemUserId}`}>System User: {bm.systemUserBmId}</span>
+  ) : (
+    <span title={`ID del token (/me): ${bm.systemUserId}. Edita el BM para traer el ID real de Meta o escribirlo.`}>
+      System User: <span className="text-amber-600">sin ID real</span>
+    </span>
+  );
+}
 
 /** El estado del token, no el de la papelera: "invalid" = dejó de funcionar. */
 function StatusBadge({ status }: { status: string }) {
@@ -68,7 +81,9 @@ export function SettingsClient({
   const [toEdit, setToEdit] = useState<BM | null>(null);
   const [editName, setEditName] = useState("");
   const [editToken, setEditToken] = useState("");
+  const [editSuBmId, setEditSuBmId] = useState("");
   const [editing, setEditing] = useState(false);
+  const [fetchingSu, setFetchingSu] = useState(false);
 
   const { register, handleSubmit, reset, formState: { errors } } = useForm<FormData>({
     resolver: zodResolver(schema),
@@ -78,18 +93,45 @@ export function SettingsClient({
     setToEdit(bm);
     setEditName(bm.name);
     setEditToken("");
+    setEditSuBmId(bm.systemUserBmId ?? "");
+  }
+
+  /** Busca el ID real en /{bm}/system_users con el token guardado y lo guarda. */
+  async function fetchSuBmId() {
+    if (!toEdit) return;
+    setFetchingSu(true);
+    try {
+      const res = await fetch(`/api/settings/business-manager?id=${toEdit.id}`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ fetchSystemUserBmId: true }),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) { toast.error(json.error ?? "No se pudo traer el ID de Meta"); return; }
+      setEditSuBmId(json.systemUserBmId ?? "");
+      setToEdit({ ...toEdit, systemUserBmId: json.systemUserBmId ?? null });
+      toast.success(`ID del System User traído de Meta: ${json.systemUserBmId}`);
+      await refresh();
+    } catch {
+      toast.error("No se pudo conectar con el servidor");
+    } finally {
+      setFetchingSu(false);
+    }
   }
 
   async function confirmEdit() {
     if (!toEdit) return;
     const name = editName.trim();
     const token = editToken.trim();
+    const suBmId = editSuBmId.trim();
     if (!name) { toast.error("El nombre no puede quedar vacío"); return; }
     if (token && token.length < 10) { toast.error("El token parece incompleto"); return; }
-    const payload: { name?: string; token?: string } = {};
+    if (!/^\d*$/.test(suBmId)) { toast.error("El ID del System User solo lleva dígitos"); return; }
+    const payload: { name?: string; token?: string; systemUserBmId?: string } = {};
     if (name !== toEdit.name) payload.name = name;
     if (token) payload.token = token;
-    if (!payload.name && !payload.token) { setToEdit(null); return; }
+    if (suBmId !== (toEdit.systemUserBmId ?? "")) payload.systemUserBmId = suBmId;
+    if (!payload.name && !payload.token && payload.systemUserBmId === undefined) { setToEdit(null); return; }
     setEditing(true);
     try {
       const res = await fetch(`/api/settings/business-manager?id=${toEdit.id}`, {
@@ -100,6 +142,7 @@ export function SettingsClient({
       const json = await res.json().catch(() => ({}));
       if (!res.ok) { toast.error(json.error ?? "Error al actualizar"); return; }
       toast.success(payload.token ? `Token de "${json.name}" actualizado` : `"${json.name}" actualizado`);
+      if (json.systemUserBmIdWarning) toast.warning(json.systemUserBmIdWarning);
       setToEdit(null);
       await refresh();
     } catch {
@@ -132,6 +175,7 @@ export function SettingsClient({
       toast.success(json.restored
         ? `"${json.name}" estaba en la papelera: se restauró con el nuevo token`
         : `Business Manager "${json.name}" configurado`);
+      if (json.systemUserBmIdWarning) toast.warning(`ID real del System User: ${json.systemUserBmIdWarning}`);
       reset();
       setOpen(false);
       setTab("activos");
@@ -223,6 +267,14 @@ export function SettingsClient({
                   Se verificará contra Meta API antes de guardar. Se almacena cifrado (AES-256-GCM).
                 </p>
               </div>
+              <div className="space-y-1.5">
+                <Label>ID del System User (opcional)</Label>
+                <Input placeholder="61550000000000" inputMode="numeric" {...register("systemUserBmId")} />
+                {errors.systemUserBmId && <p className="text-xs text-destructive">{errors.systemUserBmId.message}</p>}
+                <p className="text-xs text-muted-foreground">
+                  El de Configuración del negocio → Usuarios del sistema. Vacío: se trae de Meta.
+                </p>
+              </div>
               <div className="flex justify-end gap-2">
                 <Button variant="outline" type="button" onClick={() => setOpen(false)}>Cancelar</Button>
                 <Button type="submit" disabled={saving}>
@@ -274,7 +326,7 @@ export function SettingsClient({
                     </div>
                   </div>
                   <CardDescription className="text-xs">
-                    BM ID: {bm.bmIdMeta} · System User: {bm.systemUserId}
+                    BM ID: {bm.bmIdMeta} · <SystemUserLabel bm={bm} />
                     {bm.tokenLast4 ? ` · Token: …${bm.tokenLast4}` : ""} · Actualizado: {fmtDate(bm.updatedAt)}
                   </CardDescription>
                 </CardHeader>
@@ -314,7 +366,7 @@ export function SettingsClient({
                     {bm.deletedReason ?? "—"}
                   </span>
                   <span className="block text-muted-foreground/60">
-                    BM ID: {bm.bmIdMeta} · System User: {bm.systemUserId}
+                    BM ID: {bm.bmIdMeta} · <SystemUserLabel bm={bm} />
                   </span>
                 </CardDescription>
               </CardHeader>
@@ -346,6 +398,26 @@ export function SettingsClient({
               <p className="text-xs text-muted-foreground">
                 Déjalo vacío para conservar el token actual
                 {toEdit?.tokenLast4 ? ` (…${toEdit.tokenLast4})` : ""}.
+              </p>
+            </div>
+            <div className="space-y-1.5">
+              <Label htmlFor="edit-su">ID del System User</Label>
+              <div className="flex gap-2">
+                <Input
+                  id="edit-su" inputMode="numeric" placeholder="61550000000000"
+                  value={editSuBmId} onChange={(e) => setEditSuBmId(e.target.value)}
+                />
+                <Button
+                  type="button" variant="outline" onClick={fetchSuBmId}
+                  disabled={fetchingSu || editing} title="Buscarlo en el BM con el token guardado"
+                >
+                  {fetchingSu ? <RefreshCw className="h-4 w-4 mr-1 animate-spin" /> : <Download className="h-4 w-4 mr-1" />}
+                  Traer de Meta
+                </Button>
+              </div>
+              <p className="text-xs text-muted-foreground">
+                El real, el de Configuración del negocio → Usuarios del sistema. El token devuelve
+                otro ID ({toEdit?.systemUserId}).
               </p>
             </div>
           </div>
