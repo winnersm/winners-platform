@@ -10,8 +10,11 @@
 
 // ─── Tipos ───────────────────────────────────────────────────────────────────
 
+/** Un Business Manager de Ajustes. `alias` es su id en la base. */
 export interface TokenInfo {
   alias: string;
+  nombre: string;
+  bm_id: string;
   token_pista: string;
   usuario: string;
   usuario_id: string;

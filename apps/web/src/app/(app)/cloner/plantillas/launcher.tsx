@@ -221,12 +221,12 @@ export function TemplateLauncher({
           <Label>Token</Label>
           <Select value={alias} onValueChange={alElegir(elegirToken)}>
             <SelectTrigger className="w-full">
-              <SelectValue>{alias || "—"}</SelectValue>
+              <SelectValue>{tokens.find((t) => t.alias === alias)?.nombre ?? "—"}</SelectValue>
             </SelectTrigger>
             <SelectContent>
               {tokens.map((t) => (
                 <SelectItem key={t.alias} value={t.alias}>
-                  {t.alias}
+                  {t.nombre}
                 </SelectItem>
               ))}
             </SelectContent>

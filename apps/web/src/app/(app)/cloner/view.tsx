@@ -385,10 +385,10 @@ export function ClonerView({ puedeEscribir }: { puedeEscribir: boolean }) {
   if (!tokens.length) {
     return (
       <div className="rounded-lg border border-amber-300 bg-amber-50 p-4 text-sm text-amber-900">
-        <p className="font-medium">No hay ningún token de Meta válido guardado.</p>
+        <p className="font-medium">No hay ningún Business Manager activo en Ajustes.</p>
         <p className="mt-1">
-          Añade uno en <strong>Clonador → Tokens</strong>. Sin token no se puede leer
-          ninguna cuenta.
+          El clonador usa los tokens de <strong>Ajustes → Business Managers</strong>.
+          Sin uno no se puede leer ninguna cuenta.
         </p>
       </div>
     );
@@ -403,12 +403,14 @@ export function ClonerView({ puedeEscribir }: { puedeEscribir: boolean }) {
             <Label>Token</Label>
             <Select value={aliasOrigen} onValueChange={alElegir(elegirTokenOrigen)}>
               <SelectTrigger className="w-full">
-                <SelectValue>{aliasOrigen || "—"}</SelectValue>
+                <SelectValue>
+                  {tokens.find((t) => t.alias === aliasOrigen)?.nombre ?? "—"}
+                </SelectValue>
               </SelectTrigger>
               <SelectContent>
                 {tokens.map((t) => (
                   <SelectItem key={t.alias} value={t.alias}>
-                    {t.alias}
+                    {t.nombre}
                   </SelectItem>
                 ))}
               </SelectContent>
@@ -489,12 +491,14 @@ export function ClonerView({ puedeEscribir }: { puedeEscribir: boolean }) {
             <Label>Token</Label>
             <Select value={aliasDestino} onValueChange={alElegir(elegirTokenDestino)}>
               <SelectTrigger className="w-full">
-                <SelectValue>{aliasDestino || "—"}</SelectValue>
+                <SelectValue>
+                  {tokens.find((t) => t.alias === aliasDestino)?.nombre ?? "—"}
+                </SelectValue>
               </SelectTrigger>
               <SelectContent>
                 {tokens.map((t) => (
                   <SelectItem key={t.alias} value={t.alias}>
-                    {t.alias}
+                    {t.nombre}
                   </SelectItem>
                 ))}
               </SelectContent>

@@ -8,6 +8,8 @@ import {
   engineErrorResponse,
 } from "@/lib/cloner-engine";
 import { CLONER_API_GET, CLONER_API_POST } from "@winners/auth";
+import { prisma } from "@winners/db";
+import { getActiveOperationId } from "@/lib/operation";
 
 /**
  * Puente entre el navegador y el motor de clonado.
@@ -15,7 +17,8 @@ import { CLONER_API_GET, CLONER_API_POST } from "@winners/auth";
  * El motor no está publicado: vive en la red interna y no tiene ni idea de
  * quién es quién. El control de acceso está aquí, y por eso cada ruta declara
  * qué sección y qué nivel exige — no basta con "tiene el módulo CLONER":
- * guardar un token de Meta no es lo mismo que mirar una campaña.
+ * clonar no es lo mismo que mirar una campaña. Los tokens son siempre los
+ * Business Managers de Ajustes; aquí no se guarda ni se borra ninguno.
  *
  * Los errores se devuelven con HTTP 200 y el detalle dentro. Cloudflare
  * sustituye por su propia página los 5xx que salen de la app, y el usuario se
@@ -29,6 +32,40 @@ export const maxDuration = 300;
 function queryDe(req: NextRequest): string {
   const qs = req.nextUrl.searchParams.toString();
   return qs ? `?${qs}` : "";
+}
+
+/**
+ * El clonador no tiene tokens propios: el "alias" es el id de un Business
+ * Manager de Ajustes. Se comprueba aquí que exista, no esté en la papelera y
+ * sea de la operación activa: el navegador podría mandar cualquier id.
+ */
+async function aliasPermitidos(aliases: string[]): Promise<boolean> {
+  const unicos = [...new Set(aliases.filter(Boolean))];
+  if (!unicos.length) return true;
+  const op = (await getActiveOperationId()) ?? undefined;
+  const n = await prisma.businessManager.count({
+    where: { id: { in: unicos }, deletedAt: null, ...(op ? { operationId: op } : {}) },
+  });
+  return n === unicos.length;
+}
+
+function aliasesDelCuerpo(cuerpo: Record<string, unknown>): string[] {
+  const salida: string[] = [];
+  for (const k of ["alias", "alias_origen"]) {
+    if (typeof cuerpo[k] === "string") salida.push(cuerpo[k] as string);
+  }
+  if (Array.isArray(cuerpo.destinos)) {
+    for (const d of cuerpo.destinos as Array<{ alias?: unknown }>) {
+      if (typeof d?.alias === "string") salida.push(d.alias);
+    }
+  }
+  return salida;
+}
+
+function tokenNoPermitido(): NextResponse {
+  return NextResponse.json({
+    error: "Ese token no es un Business Manager de Ajustes de tu operación actual.",
+  });
 }
 
 function sinPermiso(): NextResponse {
@@ -51,6 +88,26 @@ export async function GET(
   } catch (e) {
     if (e instanceof ForbiddenError) return sinPermiso();
     throw e;
+  }
+
+  // Solo los BM de Ajustes de la operación activa.
+  if (camino === "tokens") {
+    const op = await getActiveOperationId();
+    try {
+      const datos = await engine(
+        `/api/tokens${op ? `?${new URLSearchParams({ operacion: op })}` : ""}`,
+        { method: "GET" },
+      );
+      return NextResponse.json(datos);
+    } catch (e) {
+      return NextResponse.json({ error: engineErrorResponse(e).error });
+    }
+  }
+
+  if (!(await aliasPermitidos([req.nextUrl.searchParams.get("alias") ?? ""]))) {
+    return camino === "miniatura"
+      ? new NextResponse(null, { status: 404 })
+      : tokenNoPermitido();
   }
 
   // Las miniaturas son imágenes, no JSON: se reenvían tal cual.
@@ -99,6 +156,9 @@ export async function POST(
 
   // Subida de vídeo: el archivo viaja en crudo en el cuerpo.
   if (camino === "video") {
+    if (!(await aliasPermitidos([req.nextUrl.searchParams.get("alias") ?? ""]))) {
+      return tokenNoPermitido();
+    }
     try {
       const datos = await engineUpload(
         `/api/video${queryDe(req)}`,
@@ -119,6 +179,8 @@ export async function POST(
 
   // El motor guarda quién lanzó cada cosa; el navegador no lo decide.
   cuerpo.usuario = user.id;
+
+  if (!(await aliasPermitidos(aliasesDelCuerpo(cuerpo)))) return tokenNoPermitido();
 
   try {
     const datos = await engine(`/api/${camino}${queryDe(req)}`, {
@@ -147,8 +209,6 @@ async function registrarAuditoria(
 ) {
   const acciones: Record<string, string> = {
     clonar: "cloner.clonar",
-    tokens: "cloner.token.guardar",
-    "tokens/borrar": "cloner.token.borrar",
     plantillas: "cloner.plantilla.guardar",
     "plantillas/borrar": "cloner.plantilla.borrar",
   };

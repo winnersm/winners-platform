@@ -4,8 +4,8 @@ guardaban todo en un SQLite local (`datos.db`) junto al código.
 
 Tres cambios respecto al original:
 
-  - Los tokens se guardan **cifrados** (AES-256-GCM, la misma clave maestra que
-    core.Secret). Antes estaban en texto plano en un fichero del escritorio.
+  - Los tokens ya no son del clonador: se leen (cifrados, AES-256-GCM, la misma
+    clave maestra que core.Secret) de los Business Managers de Ajustes.
   - Las plantillas van a jsonb. Alguna pesa medio mega, y en SQLite era un TEXT
     que había que parsear entero para leerle el nombre.
   - Los trabajos en curso dejan de vivir en un diccionario en memoria: un
@@ -107,74 +107,40 @@ def cache_leer(clave: str) -> Optional[Any]:
 
 
 # --- tokens --------------------------------------------------------------
+# El clonador NO guarda tokens propios: usa los de los Business Managers de
+# Ajustes (meta."BusinessManager"). El "alias" que viaja entre la web y el
+# motor es el id de ese BM. Así no hay credenciales paralelas que nadie revisa.
 
-def guardar_token(alias: str, token: str, creado_por: Optional[str] = None) -> None:
-    conn = _conn()
-    try:
-        with conn.cursor() as cur:
-            cur.execute(
-                """
-                INSERT INTO cloner."CloneToken"
-                    (id, alias, "encryptedToken", hint, valid, "createdBy",
-                     "createdAt", "updatedAt")
-                VALUES (gen_random_uuid()::text, %s, %s, %s, false, %s, now(), now())
-                ON CONFLICT (alias) DO UPDATE
-                  SET "encryptedToken" = EXCLUDED."encryptedToken",
-                      hint = EXCLUDED.hint,
-                      valid = false, error = NULL, "checkedAt" = NULL,
-                      "updatedAt" = now()
-                """,
-                (alias, cifrar(token), token[-6:], creado_por),
-            )
-        conn.commit()
-    finally:
-        conn.close()
-
-
-def marcar_token(alias: str, valido: bool, usuario: str = "", usuario_id: str = "",
-                 error: str = "") -> None:
-    conn = _conn()
-    try:
-        with conn.cursor() as cur:
-            cur.execute(
-                """
-                UPDATE cloner."CloneToken"
-                   SET valid = %s, "userName" = %s, "userIdMeta" = %s,
-                       error = NULLIF(%s, ''), "checkedAt" = now(), "updatedAt" = now()
-                 WHERE alias = %s
-                """,
-                (valido, usuario or None, usuario_id or None, error, alias),
-            )
-        conn.commit()
-    finally:
-        conn.close()
-
-
-def listar_tokens() -> List[Dict[str, Any]]:
-    """Los tokens SIN el secreto: solo lo que hace falta para elegir uno."""
+def listar_tokens(operacion: Optional[str] = None) -> List[Dict[str, Any]]:
+    """Los BM de Ajustes SIN el secreto: solo lo que hace falta para elegir uno."""
     conn = _conn()
     try:
         with _cur(conn) as cur:
             cur.execute(
                 """
-                SELECT alias, hint, "userName", "userIdMeta", valid, error,
-                       "checkedAt", "createdAt"
-                  FROM cloner."CloneToken"
-                 ORDER BY alias
-                """
+                SELECT id, name, "bmIdMeta", "systemUserId", "tokenLast4", status,
+                       "createdAt", "updatedAt"
+                  FROM meta."BusinessManager"
+                 WHERE "deletedAt" IS NULL
+                   AND (%(op)s::text IS NULL OR "operationId" = %(op)s::text)
+                 ORDER BY name
+                """,
+                {"op": operacion or None},
             )
             filas = cur.fetchall()
     finally:
         conn.close()
     return [
         {
-            "alias": f["alias"],
-            "token_pista": "..." + (f["hint"] or ""),
-            "usuario": f["userName"] or "",
-            "usuario_id": f["userIdMeta"] or "",
-            "valido": f["valid"],
-            "error": f["error"] or "",
-            "verificado": f["checkedAt"].isoformat() if f["checkedAt"] else None,
+            "alias": f["id"],
+            "nombre": f["name"],
+            "bm_id": f["bmIdMeta"],
+            "token_pista": "..." + (f["tokenLast4"] or ""),
+            "usuario": "",
+            "usuario_id": f["systemUserId"] or "",
+            "valido": f["status"] == "active",
+            "error": "" if f["status"] == "active" else "BM en estado '{}'".format(f["status"]),
+            "verificado": f["updatedAt"].isoformat() if f["updatedAt"] else None,
             "creado": f["createdAt"].isoformat() if f["createdAt"] else None,
         }
         for f in filas
@@ -182,27 +148,23 @@ def listar_tokens() -> List[Dict[str, Any]]:
 
 
 def obtener_token(alias: str) -> Optional[str]:
+    """Token descifrado del BM de Ajustes cuyo id es `alias`."""
+    if not alias:
+        return None
     conn = _conn()
     try:
         with conn.cursor() as cur:
             cur.execute(
-                'SELECT "encryptedToken" FROM cloner."CloneToken" WHERE alias = %s',
+                """
+                SELECT "encryptedToken" FROM meta."BusinessManager"
+                 WHERE id = %s AND "deletedAt" IS NULL
+                """,
                 (alias,),
             )
             fila = cur.fetchone()
     finally:
         conn.close()
     return descifrar(fila[0]) if fila else None
-
-
-def borrar_token(alias: str) -> None:
-    conn = _conn()
-    try:
-        with conn.cursor() as cur:
-            cur.execute('DELETE FROM cloner."CloneToken" WHERE alias = %s', (alias,))
-        conn.commit()
-    finally:
-        conn.close()
 
 
 # --- historial -----------------------------------------------------------

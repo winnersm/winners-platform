@@ -14,7 +14,7 @@ Diferencias con el original:
     internet.
   - Toda petición trae `X-Engine-Token`. Sin él se rechaza: la red interna es
     una barrera, no una autorización.
-  - Los tokens, plantillas, historial y trabajos van a Postgres (`store.py`),
+  - Los tokens son los de los Business Managers de Ajustes; plantillas, historial y trabajos van a Postgres (`store.py`),
     no a un SQLite junto al código.
   - Los trabajos sobreviven a un reinicio del contenedor.
 """
@@ -59,7 +59,7 @@ _CANDADO_MINIATURAS = threading.Lock()
 def graph_de(alias: str) -> Graph:
     token = store.obtener_token(alias)
     if not token:
-        raise ValueError("no hay ningún token guardado con el alias '{}'".format(alias))
+        raise ValueError("no hay ningún Business Manager en Ajustes con id '{}'".format(alias))
     return Graph(token, VERSION_API)
 
 
@@ -84,30 +84,9 @@ def locales(g: Optional[Graph] = None) -> Dict[int, str]:
 # Handlers de la API — mismas rutas y mismas respuestas que la app original.
 # --------------------------------------------------------------------------
 
-def api_tokens_listar(_q, _b):
-    return {"tokens": store.listar_tokens()}
-
-
-def api_tokens_guardar(_q, body):
-    alias = (body.get("alias") or "").strip()
-    token = (body.get("token") or "").strip()
-    if not alias or not token:
-        raise ValueError("hacen falta 'alias' y 'token'")
-    store.guardar_token(alias, token, body.get("usuario"))
-    # Validación inmediata: así se ve al momento si sirve.
-    try:
-        yo = Graph(token, VERSION_API).get("me", fields="id,name")
-        store.marcar_token(alias, True, yo.get("name", ""), yo.get("id", ""))
-        return {"ok": True, "valido": True, "usuario": yo.get("name"),
-                "usuario_id": yo.get("id")}
-    except ApiError as e:
-        store.marcar_token(alias, False, error=e.message)
-        return {"ok": True, "valido": False, "error": e.message}
-
-
-def api_tokens_borrar(q, _b):
-    store.borrar_token(q.get("alias", [""])[0])
-    return {"ok": True}
+def api_tokens_listar(q, _b):
+    """Los BM de Ajustes. La web manda la operación activa para filtrar."""
+    return {"tokens": store.listar_tokens(q.get("operacion", [""])[0] or None)}
 
 
 def api_cuentas(q, _b):
@@ -680,8 +659,6 @@ RUTAS_GET = {
 }
 
 RUTAS_POST = {
-    "/api/tokens": api_tokens_guardar,
-    "/api/tokens/borrar": api_tokens_borrar,
     "/api/clonar": api_clonar,
     "/api/campana/cargar": api_campana_cargar,
     "/api/trabajos/cancelar": api_trabajo_cancelar,

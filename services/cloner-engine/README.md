@@ -26,7 +26,7 @@ guarda las cosas y quién le habla.
 |---|---|
 | Escuchaba en `localhost:8760` y abría el navegador | Vive en `winners-net`, sin puerto publicado ni Traefik |
 | Cualquiera en la máquina podía llamarlo | Cada petición trae `X-Engine-Token` |
-| Tokens de Meta en texto plano en `datos.db` | Cifrados (AES-256-GCM) en `cloner.CloneToken` |
+| Tokens de Meta en texto plano en `datos.db` | Se usan los de los Business Managers de Ajustes (`meta.BusinessManager`, cifrados AES-256-GCM); el clonador no guarda tokens propios |
 | Plantillas e historial en SQLite local | Postgres, schema `cloner` |
 | Los trabajos vivían en un `dict` en memoria | En la base: sobreviven a un reinicio |
 | Servía su propio HTML | Sin interfaz: la sirve la app |

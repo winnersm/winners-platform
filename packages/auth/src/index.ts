@@ -206,8 +206,9 @@ export interface ApiPermiso {
 }
 
 export const CLONER_API_GET: Record<string, ApiPermiso> = {
-  // Los alias de token hacen falta para poder elegir uno al clonar; el secreto
-  // nunca sale del motor, así que verlos no es ver las credenciales.
+  // Los BM de Ajustes hacen falta para poder elegir uno al clonar; el secreto
+  // nunca sale del motor, así que verlos no es ver las credenciales. El
+  // clonador no guarda tokens propios: se gestionan en Ajustes.
   tokens: { scope: "clonar", level: "READ" },
   cuentas: { scope: "clonar", level: "READ" },
   campanas: { scope: "clonar", level: "READ" },
@@ -231,8 +232,6 @@ export const CLONER_API_POST: Record<string, ApiPermiso> = {
   // Cancelar no crea nada en Meta, pero sí decide qué deja de crearse.
   "trabajos/cancelar": { scope: "clonar", level: "WRITE" },
   video: { scope: "clonar", level: "WRITE" },
-  tokens: { scope: "tokens", level: "WRITE" },
-  "tokens/borrar": { scope: "tokens", level: "WRITE" },
   plantillas: { scope: "plantillas", level: "WRITE" },
   "plantillas/borrar": { scope: "plantillas", level: "WRITE" },
 };

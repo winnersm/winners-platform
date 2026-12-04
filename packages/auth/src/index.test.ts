@@ -221,8 +221,9 @@ describe("permisos de la API del clonador", () => {
     assert.equal(pasa(p, CLONER_API_POST["clonar"]), true);
     assert.equal(pasa(p, CLONER_API_POST["video"]), true);
     assert.equal(pasa(p, CLONER_API_POST["plantillas"]), true);
-    assert.equal(pasa(p, CLONER_API_POST["tokens"]), false);
-    assert.equal(pasa(p, CLONER_API_POST["tokens/borrar"]), false);
+    // El clonador no guarda tokens propios: no hay ruta para crearlos.
+    assert.equal(CLONER_API_POST["tokens"], undefined);
+    assert.equal(CLONER_API_POST["tokens/borrar"], undefined);
     assert.equal(pasa(p, CLONER_API_GET["historial"]), false);
   });
 
