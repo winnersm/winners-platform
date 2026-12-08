@@ -203,6 +203,8 @@ function pickAction(rows: Array<{ action_type: string; value: string }> | undefi
 }
 const PURCHASE = ["omni_purchase", "offsite_conversion.fb_pixel_purchase", "onsite_web_purchase", "purchase"];
 const INITIATE_CHECKOUT = ["omni_initiated_checkout", "offsite_conversion.fb_pixel_initiate_checkout", "onsite_web_initiate_checkout", "initiate_checkout"];
+// "lead" es el total deduplicado (formulario instantáneo + píxel) que muestra Ads Manager.
+const LEAD = ["lead", "omni_lead", "onsite_conversion.lead_grouped", "offsite_conversion.fb_pixel_lead"];
 
 function getPurchaseRevenue(ins: Insights): number {
   return pickAction(ins.action_values, PURCHASE);
@@ -213,6 +215,9 @@ function getPurchaseCount(ins: Insights): number {
 // IC = Initiate Checkout (evento de Meta), NO inline link clicks.
 function getInitiateCheckout(ins: Insights): number {
   return pickAction(ins.actions, INITIATE_CHECKOUT);
+}
+function getLeads(ins: Insights): number {
+  return pickAction(ins.actions, LEAD);
 }
 
 function calcMetrics(ins: Insights | undefined) {
@@ -231,7 +236,10 @@ function calcMetrics(ins: Insights | undefined) {
   const icRaw = getInitiateCheckout(ins);
   const ic = icRaw > 0 ? icRaw : null;
   const costPerIc = ic && ic > 0 && spend > 0 ? spend / ic : null;
-  return { spend, revenue, sales, profit, cpa, roi, cpm, cpc, ctr, uctr, ic, costPerIc };
+  const leadsRaw = getLeads(ins);
+  const leads = leadsRaw > 0 ? leadsRaw : null;
+  const cpl = leads && spend > 0 ? spend / leads : null;
+  return { spend, revenue, sales, profit, cpa, roi, cpm, cpc, ctr, uctr, ic, costPerIc, leads, cpl };
 }
 
 // Resultado de la fila: una franja a la izquierda. El color de la fila entera
@@ -281,6 +289,8 @@ function RoiCell({ v, loading }: { v: number | null; loading: boolean }) {
 type Metrics = NonNullable<ReturnType<typeof calcMetrics>>;
 interface ColumnDef {
   key: keyof Metrics; label: string; title: string; w: string; money?: boolean;
+  /** Qué es la métrica; se muestra al pasar el cursor por el encabezado. */
+  hint: string;
   cell: (m: Metrics | null, currency: string, loading: boolean) => ReactNode;
 }
 const money = (key: keyof Metrics): ColumnDef["cell"] => function MoneyCell(m, c, l) { return <MC v={fmtC(m?.[key] ?? 0, c)} loading={l} />; };
@@ -291,18 +301,20 @@ const pct = (key: keyof Metrics): ColumnDef["cell"] => function PctCell(m, _c, l
 const count = (key: keyof Metrics): ColumnDef["cell"] => function CountCell(m, _c, l) { return <MC v={fmtI(m?.[key] ?? 0)} loading={l} />; };
 
 const COLUMNS: ColumnDef[] = [
-  { key: "sales", label: "SALES", title: "Ventas", w: "w-12", cell: count("sales") },
-  { key: "spend", label: "SPEND", title: "Gasto", w: "w-20", money: true, cell: money("spend") },
-  { key: "revenue", label: "REVENUE", title: "Ingresos", w: "w-20", money: true, cell: money("revenue") },
-  { key: "profit", label: "PROFIT", title: "Profit", w: "w-20", money: true, cell: (m, c, l) => <ProfitCell v={m?.profit ?? 0} loading={l} currency={c} /> },
-  { key: "cpa", label: "CPA", title: "Costo por venta (CPA)", w: "w-20", money: true, cell: money("cpa") },
-  { key: "roi", label: "ROI", title: "ROI", w: "w-14", cell: (m, _c, l) => <RoiCell v={m?.roi ?? 0} loading={l} /> },
-  { key: "cpm", label: "CPM", title: "CPM", w: "w-20", money: true, cell: money("cpm") },
-  { key: "cpc", label: "CPC", title: "CPC", w: "w-20", money: true, cell: money("cpc") },
-  { key: "ctr", label: "CTR", title: "CTR", w: "w-14", cell: pct("ctr") },
-  { key: "uctr", label: "U-CTR", title: "CTR único", w: "w-14", cell: pct("uctr") },
-  { key: "ic", label: "IC", title: "Pagos iniciados (IC)", w: "w-16", cell: count("ic") },
-  { key: "costPerIc", label: "$/IC", title: "Costo por pago iniciado", w: "w-20", money: true, cell: money("costPerIc") },
+  { key: "sales", label: "SALES", title: "Ventas", hint: "Compras registradas por el píxel o la API de conversiones (omni_purchase).", w: "w-12", cell: count("sales") },
+  { key: "spend", label: "SPEND", title: "Gasto", hint: "Lo que se gastó en Meta en el periodo elegido.", w: "w-20", money: true, cell: money("spend") },
+  { key: "revenue", label: "REVENUE", title: "Ingresos", hint: "Valor de las compras que reporta Meta (action_values de compra).", w: "w-20", money: true, cell: money("revenue") },
+  { key: "profit", label: "PROFIT", title: "Profit", hint: "Ingresos menos gasto.", w: "w-20", money: true, cell: (m, c, l) => <ProfitCell v={m?.profit ?? 0} loading={l} currency={c} /> },
+  { key: "cpa", label: "CPA", title: "Costo por venta (CPA)", hint: "Costo por venta: gasto ÷ ventas.", w: "w-20", money: true, cell: money("cpa") },
+  { key: "roi", label: "ROI", title: "ROI", hint: "Retorno: profit ÷ gasto × 100.", w: "w-14", cell: (m, _c, l) => <RoiCell v={m?.roi ?? 0} loading={l} /> },
+  { key: "cpm", label: "CPM", title: "CPM", hint: "Costo por cada 1.000 impresiones.", w: "w-20", money: true, cell: money("cpm") },
+  { key: "cpc", label: "CPC", title: "CPC", hint: "Costo por clic (todos los clics).", w: "w-20", money: true, cell: money("cpc") },
+  { key: "ctr", label: "CTR", title: "CTR", hint: "Porcentaje de impresiones que terminaron en clic (todos los clics).", w: "w-14", cell: pct("ctr") },
+  { key: "uctr", label: "U-CTR", title: "CTR único", hint: "CTR único: personas distintas que hicieron clic en el enlace ÷ alcance.", w: "w-14", cell: pct("uctr") },
+  { key: "ic", label: "IC", title: "Pagos iniciados (IC)", hint: "Pagos iniciados (Initiate Checkout): veces que alguien empezó el pago.", w: "w-16", cell: count("ic") },
+  { key: "costPerIc", label: "$/IC", title: "Costo por pago iniciado", hint: "Costo por pago iniciado: gasto ÷ IC.", w: "w-20", money: true, cell: money("costPerIc") },
+  { key: "leads", label: "LEADS", title: "Leads", hint: "Leads registrados (formulario instantáneo + evento Lead del píxel), deduplicados como en Ads Manager.", w: "w-16", cell: count("leads") },
+  { key: "cpl", label: "CPL", title: "Costo por lead (CPL)", hint: "Costo por lead: gasto ÷ leads.", w: "w-20", money: true, cell: money("cpl") },
 ];
 const MONEY_KEYS = new Set<string>(COLUMNS.filter(c => c.money).map(c => c.key));
 const COLUMNS_STORAGE = "campaigns_columns";
@@ -355,6 +367,18 @@ function ColumnPicker({ state }: { state: ReturnType<typeof useColumns> }) {
   );
 }
 
+/** Texto del encabezado; si hay explicación, la muestra al pasar el cursor. */
+function HeadHint({ hint, children }: { hint?: string; children: ReactNode }) {
+  const label = <span className="inline-flex items-center justify-end gap-0.5">{children}</span>;
+  if (!hint) return label;
+  return (
+    <Tooltip>
+      <TooltipTrigger render={<span className="inline-flex items-center justify-end gap-0.5 cursor-help">{children}</span>} />
+      <TooltipContent className="max-w-64 text-left font-normal normal-case">{hint}</TooltipContent>
+    </Tooltip>
+  );
+}
+
 function MetricCells({ metrics, loading, columns, currency }: {
   metrics: Metrics | null; loading: boolean; columns: ColumnDef[]; currency: string;
 }) {
@@ -369,7 +393,7 @@ function MetricCells({ metrics, loading, columns, currency }: {
 
 /** Suma de filas recalculando los derivados. factor = conversión a la moneda del total. */
 function sumMetrics(items: Array<{ ins: Insights | undefined; factor: number }>): Metrics {
-  let spend = 0, revenue = 0, sales = 0, ic = 0, impressions = 0, clicks = 0;
+  let spend = 0, revenue = 0, sales = 0, ic = 0, leads = 0, impressions = 0, clicks = 0;
   for (const { ins, factor } of items) {
     const m = calcMetrics(ins);
     if (!m || !ins) continue;
@@ -377,6 +401,7 @@ function sumMetrics(items: Array<{ ins: Insights | undefined; factor: number }>)
     revenue += m.revenue * factor;
     sales += m.sales;
     ic += m.ic ?? 0;
+    leads += m.leads ?? 0;
     impressions += parseFloat(ins.impressions || "0");
     clicks += parseFloat(ins.clicks || "0");
   }
@@ -391,6 +416,8 @@ function sumMetrics(items: Array<{ ins: Insights | undefined; factor: number }>)
     uctr: NaN, // necesitaría los clics únicos de toda la vista
     ic: ic > 0 ? ic : null,
     costPerIc: ic > 0 && spend > 0 ? spend / ic : null,
+    leads: leads > 0 ? leads : null,
+    cpl: leads > 0 && spend > 0 ? spend / leads : null,
   };
 }
 
@@ -431,9 +458,10 @@ function Checkbox({ checked, indeterminate, onToggle, label, className = "h-3.5 
 const MOBILE_LABEL: Record<keyof Metrics, string> = {
   sales: "Ventas", spend: "Gasto", revenue: "Ingresos", profit: "Profit", cpa: "CPA", roi: "ROI",
   cpm: "CPM", cpc: "CPC", ctr: "CTR", uctr: "U-CTR", ic: "IC", costPerIc: "$/IC",
+  leads: "Leads", cpl: "CPL",
 };
 const MOBILE_PRIMARY: Array<keyof Metrics> = ["spend", "revenue", "profit", "roi"];
-const MOBILE_EXTRA: Array<keyof Metrics> = ["sales", "cpa", "cpm", "cpc", "ctr", "uctr", "ic", "costPerIc"];
+const MOBILE_EXTRA: Array<keyof Metrics> = ["sales", "cpa", "cpm", "cpc", "ctr", "uctr", "ic", "costPerIc", "leads", "cpl"];
 const MOBILE_SORT = [...COLUMNS.map(c => ({ value: c.key as string, label: MOBILE_LABEL[c.key] })), { value: "name", label: "Nombre" }];
 
 /** Importe abreviado: en una tarjeta no cabe una cifra completa en cuatro columnas. */
@@ -1497,18 +1525,18 @@ function ManagerInner() {
 
   // ── Column headers ────────────────────────────────────────────────────────
 
-  const sh = (key: string, label: string, w: string) => (
+  const sh = (key: string, label: string, w: string, hint?: string) => (
     <TableHead
       key={key}
       className={`py-2 text-[10px] font-semibold text-right ${w} cursor-pointer select-none hover:text-foreground ${sort?.key === key ? "text-primary" : ""}`}
       onClick={() => toggleSort(key)}
     >
-      <span className="inline-flex items-center justify-end gap-0.5">
+      <HeadHint hint={hint}>
         {label}{sort?.key === key ? (sort.dir === "asc" ? " ▲" : " ▼") : ""}
-      </span>
+      </HeadHint>
     </TableHead>
   );
-  const metricHeaders = <>{columns.map(c => sh(c.key, c.label, c.w))}</>;
+  const metricHeaders = <>{columns.map(c => sh(c.key, c.label, c.w, c.hint))}</>;
   const COLS = columns.length + 5; // casilla + nombre + métricas + estado + presupuesto/creative + acciones
 
   // Total de lo que se ve ahora en la tabla, en la moneda de la cuenta.
@@ -2123,9 +2151,9 @@ function GlobalCampaignsView() {
   }
 
   const arrow = (key: string) => sort?.key === key ? (sort.dir === "asc" ? " ▲" : " ▼") : "";
-  const sh = (key: string, label: string, w: string) => (
+  const sh = (key: string, label: string, w: string, hint?: string) => (
     <TableHead key={key} className={`py-2 text-[10px] font-semibold text-right ${w} cursor-pointer select-none hover:text-foreground ${sort?.key === key ? "text-primary" : ""}`} onClick={() => toggleSort(key)}>
-      <span className="inline-flex items-center justify-end gap-0.5">{label}{arrow(key)}</span>
+      <HeadHint hint={hint}>{label}{arrow(key)}</HeadHint>
     </TableHead>
   );
 
@@ -2252,7 +2280,7 @@ function GlobalCampaignsView() {
               <TableHead className={`py-2 text-[10px] font-semibold ${STICKY_ACTIONS}`}>ACCIONES</TableHead>
               <TableHead className={`py-2 text-[10px] font-semibold cursor-pointer select-none hover:text-foreground ${STICKY_NAME} ${sort?.key === "name" ? "text-primary" : ""}`} onClick={() => toggleSort("name")}>NOMBRE{arrow("name")}</TableHead>
               <TableHead className={`py-2 text-[10px] font-semibold min-w-[140px] cursor-pointer select-none hover:text-foreground ${sort?.key === "account" ? "text-primary" : ""}`} onClick={() => toggleSort("account")}>CUENTA{arrow("account")}</TableHead>
-              {columns.map(c => sh(c.key, c.label, c.w))}
+              {columns.map(c => sh(c.key, c.label, c.w, c.hint))}
             </TableRow>
           </TableHeader>
           <TableBody>
