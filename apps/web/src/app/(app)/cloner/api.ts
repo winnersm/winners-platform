@@ -268,6 +268,8 @@ export async function subirVideo(
   alias: string,
   cuenta: string,
   archivo: File,
+  /** Fracción enviada (0–1). Al llegar a 1 el servidor aún lo limpia y lo sube a Meta. */
+  alAvanzar?: (fraccion: number) => void,
 ): Promise<{ video_id: string; nombre: string; limpiado: boolean; estado: string }> {
   const mb = archivo.size / 1048576;
   if (mb > MAX_VIDEO_MB) {
@@ -278,9 +280,28 @@ export async function subirVideo(
     );
   }
   const qs = new URLSearchParams({ alias, cuenta, nombre: archivo.name });
-  return leer(
-    await fetch(`${BASE}/video?${qs}`, { method: "POST", body: archivo }),
-  );
+
+  // XMLHttpRequest y no fetch: fetch no informa de cuánto lleva enviado, y sin
+  // eso la pantalla no podía decir si el vídeo estaba subiendo o atascado.
+  const res = await new Promise<Response>((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open("POST", `${BASE}/video?${qs}`);
+    xhr.upload.onprogress = (e) => {
+      if (e.lengthComputable) alAvanzar?.(e.loaded / e.total);
+    };
+    xhr.upload.onload = () => alAvanzar?.(1);
+    xhr.onload = () => {
+      const url = xhr.responseURL || location.href;
+      const r = new Response(xhr.responseText, { status: xhr.status || 200 });
+      // `leer` reconoce la sesión caducada por la redirección al login.
+      Object.defineProperty(r, "redirected", { value: new URL(url).pathname.startsWith("/login") });
+      Object.defineProperty(r, "url", { value: url });
+      resolve(r);
+    };
+    xhr.onerror = () => reject(new Error("Se cortó la conexión mientras subía el vídeo. Vuelve a intentarlo."));
+    xhr.send(archivo);
+  });
+  return leer(res);
 }
 
 /**

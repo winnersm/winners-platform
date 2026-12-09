@@ -2,7 +2,7 @@
 
 import { useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
-import { Upload, Film, Check } from "lucide-react";
+import { Upload, Film, Check, Loader2 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -134,6 +134,7 @@ export function LanguageEditor({
 }) {
   const [indiceIdioma, setIndiceIdioma] = useState(0);
   const [subiendo, setSubiendo] = useState<Record<string, string>>({});
+  const [progreso, setProgreso] = useState<ProgresoSubida | null>(null);
   const [todosLosVideos, setTodosLosVideos] = useState(false);
 
   const dinamicos = useMemo(() => ads.filter((a) => a.dinamico), [ads]);
@@ -236,11 +237,19 @@ export function LanguageEditor({
     const porCuenta: Record<string, string> = {};
     let limpiado = true;
     let listo = true;
-    for (const cuenta of destino.cuentas) {
-      const r = await subirVideo(destino.aliases?.[cuenta] ?? destino.alias, cuenta, archivo);
-      porCuenta[cuenta] = r.video_id;
-      if (r.limpiado === false) limpiado = false;
-      if (r.estado && r.estado !== "ready") listo = false;
+    const total = destino.cuentas.length;
+    try {
+      for (const [i, cuenta] of destino.cuentas.entries()) {
+        setProgreso({ archivo: archivo.name, mb: archivo.size / 1048576, cuenta: i + 1, cuentas: total, enviado: 0 });
+        const r = await subirVideo(destino.aliases?.[cuenta] ?? destino.alias, cuenta, archivo, (f) =>
+          setProgreso((p) => (p && p.cuenta === i + 1 ? { ...p, enviado: f } : p)),
+        );
+        porCuenta[cuenta] = r.video_id;
+        if (r.limpiado === false) limpiado = false;
+        if (r.estado && r.estado !== "ready") listo = false;
+      }
+    } finally {
+      setProgreso(null);
     }
     return { porCuenta, limpiado, listo };
   }
@@ -482,6 +491,8 @@ export function LanguageEditor({
             )}
           </div>
 
+          {progreso && <BarraSubida p={progreso} />}
+
           <SubidaParaTodos
             idsIdioma={idsIdioma}
             idsCampana={idsCampana}
@@ -506,7 +517,9 @@ export function LanguageEditor({
                 }
                 nombreArchivo={estado.subidas[g.videoId]}
                 sinLimpiar={!!estado.sinLimpiar[g.videoId]}
-                estadoSubida={subiendo[g.videoId]}
+                estadoSubida={
+                  subiendo[g.videoId] && progreso ? textoProgreso(progreso) : subiendo[g.videoId]
+                }
                 variasCuentas={destino.cuentas.length > 1}
                 onSubir={(archivo, soloEste) =>
                   subir(archivo, g.videoId, g.entradas, soloEste)
@@ -691,8 +704,14 @@ function SubidaParaTodos({
           }}
         />
         <Button size="sm" disabled={ocupado} onClick={() => fileRef.current?.click()}>
-          <Upload className="mr-1.5 h-3.5 w-3.5" />
-          {objetivo.length === 1
+          {ocupado ? (
+            <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />
+          ) : (
+            <Upload className="mr-1.5 h-3.5 w-3.5" />
+          )}
+          {ocupado
+            ? "Subiendo…"
+            : objetivo.length === 1
             ? `Subir uno para los ${anuncios} anuncios`
             : `Subir uno para los ${objetivo.length}`}
         </Button>
@@ -755,7 +774,10 @@ function TarjetaVideo({
         )}
 
         {estadoSubida ? (
-          <p className="text-xs text-muted-foreground">{estadoSubida}</p>
+          <p className="flex items-center gap-1.5 text-xs text-muted-foreground">
+            <Loader2 className="h-3 w-3 shrink-0 animate-spin" />
+            {estadoSubida}
+          </p>
         ) : sustituto ? (
           <p className="flex items-start gap-1 text-xs text-green-700">
             <Check className="mt-0.5 h-3 w-3 shrink-0" />
@@ -820,6 +842,56 @@ function TarjetaVideo({
           </label>
         )}
       </div>
+    </div>
+  );
+}
+
+// ─── Progreso de subida ─────────────────────────────────────────────────────
+
+export interface ProgresoSubida {
+  archivo: string;
+  mb: number;
+  /** Cuenta que se está subiendo (1…cuentas). */
+  cuenta: number;
+  cuentas: number;
+  /** Fracción del archivo enviada a esta cuenta (0–1). */
+  enviado: number;
+}
+
+function textoProgreso(p: ProgresoSubida): string {
+  return (
+    (p.cuentas > 1 ? `cuenta ${p.cuenta} de ${p.cuentas} · ` : "") +
+    (p.enviado >= 1 ? "procesando en Meta…" : `subiendo ${Math.round(p.enviado * 100)} %`)
+  );
+}
+
+/**
+ * Cuánto lleva la subida. Cada cuenta son dos tramos: enviar el archivo al
+ * servidor (se mide) y que el servidor lo limpie y lo suba a Meta (no se
+ * puede medir: se enseña como «procesando»).
+ */
+function BarraSubida({ p }: { p: ProgresoSubida }) {
+  const procesando = p.enviado >= 1;
+  // Enviar pesa el 80 % de cada cuenta; el resto es el procesado.
+  const total = ((p.cuenta - 1 + (procesando ? 0.9 : p.enviado * 0.8)) / p.cuentas) * 100;
+  return (
+    <div className="rounded-lg border border-sky-200 bg-sky-50 p-3 text-sky-950 dark:border-sky-900 dark:bg-sky-950/40 dark:text-sky-100">
+      <div className="flex items-center gap-2 text-sm">
+        <Loader2 className="h-4 w-4 shrink-0 animate-spin" />
+        <span className="min-w-0 flex-1 truncate">
+          <strong>{p.archivo}</strong> <span className="opacity-70">({p.mb.toFixed(1)} MB)</span>
+        </span>
+        <span className="shrink-0 tabular-nums text-xs font-medium">{Math.round(total)} %</span>
+      </div>
+      <div className="mt-2 h-2 overflow-hidden rounded-full bg-sky-100 dark:bg-sky-900/60">
+        <div className="h-full rounded-full bg-sky-500 transition-[width] duration-300" style={{ width: `${Math.max(total, 2)}%` }} />
+      </div>
+      <p className="mt-1.5 text-xs opacity-80">
+        {p.cuentas > 1 ? `Cuenta ${p.cuenta} de ${p.cuentas} · ` : ""}
+        {procesando
+          ? "Archivo enviado. Limpiando metadatos y subiéndolo a Meta…"
+          : `Enviando el archivo: ${Math.round(p.enviado * 100)} %`}
+      </p>
     </div>
   );
 }

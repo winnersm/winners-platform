@@ -2,7 +2,7 @@
 
 import { useRef, useState } from "react";
 import { toast } from "sonner";
-import { Plus, Trash2, Upload, Film, Check, RotateCcw } from "lucide-react";
+import { Plus, Trash2, Upload, Film, Check, RotateCcw, Loader2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -438,19 +438,29 @@ function AdsetNuevo({
   onQuitar: () => void;
 }) {
   const base = adsets.find((a) => a.id === extra.base);
-  const [subiendo, setSubiendo] = useState<Record<string, boolean>>({});
+  /** Texto del avance de cada vídeo que se está subiendo. */
+  const [subiendo, setSubiendo] = useState<Record<string, string>>({});
 
   async function subir(videoId: string, archivo: File) {
     if (!destino.cuentas.length) {
       toast.error("Elige antes la cuenta de destino");
       return;
     }
-    setSubiendo((s) => ({ ...s, [videoId]: true }));
+    const total = destino.cuentas.length;
+    const avance = (i: number, f: number) =>
+      setSubiendo((s) => ({
+        ...s,
+        [videoId]:
+          (total > 1 ? `cuenta ${i + 1} de ${total} · ` : "") +
+          (f >= 1 ? "procesando en Meta…" : `subiendo ${Math.round(f * 100)} %`),
+      }));
+    avance(0, 0);
     try {
       // Una subida por cuenta destino: el mismo id no vale en otra cuenta.
       const videos = { ...extra.videos };
-      for (const cuenta of destino.cuentas) {
-        const r = await subirVideo(destino.aliases?.[cuenta] ?? destino.alias, cuenta, archivo);
+      for (const [i, cuenta] of destino.cuentas.entries()) {
+        avance(i, 0);
+        const r = await subirVideo(destino.aliases?.[cuenta] ?? destino.alias, cuenta, archivo, (f) => avance(i, f));
         videos[cuenta] = { ...(videos[cuenta] ?? {}), [videoId]: r.video_id };
       }
       onChange({
@@ -545,7 +555,7 @@ function AdsetNuevo({
                 aliasMiniatura={aliasMiniatura}
                 nuevo={Object.values(extra.videos)[0]?.[v.id]}
                 nombreArchivo={extra.subidas[v.id]}
-                subiendo={!!subiendo[v.id]}
+                subiendo={subiendo[v.id] ?? ""}
                 onSubir={(f) => subir(v.id, f)}
               />
             ))}
@@ -572,7 +582,8 @@ function VideoExtra({
   aliasMiniatura: string;
   nuevo?: string;
   nombreArchivo?: string;
-  subiendo: boolean;
+  /** Avance de la subida; vacío si no se está subiendo. */
+  subiendo: string;
   onSubir: (archivo: File) => void;
 }) {
   const [falloMiniatura, setFalloMiniatura] = useState(false);
@@ -599,7 +610,10 @@ function VideoExtra({
           {video.etiquetas.join("/") || "sin idioma"}
         </p>
         {subiendo ? (
-          <p className="text-xs text-muted-foreground">subiendo…</p>
+          <p className="flex items-center gap-1.5 text-xs text-muted-foreground">
+            <Loader2 className="h-3 w-3 shrink-0 animate-spin" />
+            {subiendo}
+          </p>
         ) : nuevo ? (
           <p className="flex items-start gap-1 text-xs text-green-700">
             <Check className="mt-0.5 h-3 w-3 shrink-0" />
@@ -627,7 +641,7 @@ function VideoExtra({
         />
         <button
           type="button"
-          disabled={subiendo}
+          disabled={Boolean(subiendo)}
           onClick={() => fileRef.current?.click()}
           className="flex w-full items-center justify-center gap-1.5 rounded-md border px-2 py-1.5 text-xs transition-colors hover:bg-accent disabled:opacity-50"
         >
