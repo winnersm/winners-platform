@@ -58,6 +58,8 @@ export function JobsDock({
   const lastCompletedRef = useRef<string | null>(null);
   const clonesDoneRef = useRef<Set<string> | null>(null);
   const clonesActiveRef = useRef(0);
+  // Clonaciones en cola o en curso: cuentan en el botón aunque el panel esté cerrado.
+  const [clonesActive, setClonesActive] = useState(0);
 
   // Un trabajo de Meta completado desde la última consulta → sonido.
   const noteCompleted = useCallback((at: string | null) => {
@@ -71,6 +73,7 @@ export function JobsDock({
     try {
       const lista = await listarTrabajos();
       clonesActiveRef.current = lista.filter(t => t.estado === "en cola" || t.estado === "en curso").length;
+      setClonesActive(clonesActiveRef.current);
       const done = new Set(lista.filter(t => t.estado === "terminado").map(t => t.id));
       const prev = clonesDoneRef.current;
       clonesDoneRef.current = done;
@@ -156,7 +159,11 @@ export function JobsDock({
       // Al abrir: la pestaña útil (errores nuevos antes que nada) y errores vistos.
       const nowIso = new Date().toISOString();
       setTab(hasNewErrors ? "failed" : "active");
+      // Abre donde está lo que pide atención: errores de Meta, si no lo que esté
+      // en marcha (si solo hay clonaciones, en Clonaciones).
       if (hasNewErrors) setSeccion("meta");
+      else if (clonaciones && clonesActive > 0 && summary.active === 0) setSeccion("clonaciones");
+      else if (meta && summary.active > 0) setSeccion("meta");
       setSeenAt(nowIso);
       try { localStorage.setItem(SEEN_KEY, nowIso); } catch { /* sin almacenamiento */ }
     }
@@ -170,6 +177,7 @@ export function JobsDock({
     setRefreshing(false);
   }
 
+  const totalActive = summary.active + clonesActive;
   const hasNewErrors = summary.failed > 0 && !!summary.lastFailedAt && (!seenAt || summary.lastFailedAt > seenAt);
 
   // La página de Trabajos ya muestra todo esto.
@@ -221,6 +229,8 @@ export function JobsDock({
                   }`}
                 >
                   {label}
+                  {k === "meta" && summary.active > 0 && ` (${summary.active})`}
+                  {k === "clonaciones" && clonesActive > 0 && ` (${clonesActive})`}
                 </button>
               ))}
             </div>
@@ -269,16 +279,16 @@ export function JobsDock({
         title="Trabajos"
         className={`fixed bottom-4 right-4 z-40 inline-flex h-10 items-center gap-2 rounded-full border bg-card px-3 text-xs font-medium shadow-lg transition-colors hover:bg-muted ${hasNewErrors ? "border-danger/40" : ""}`}
       >
-        {summary.active > 0
+        {totalActive > 0
           ? <Loader2 className="h-4 w-4 animate-spin text-info" />
           : <Briefcase className="h-4 w-4 text-muted-foreground" />}
-        {summary.active > 0 && <span>{summary.active} activo{summary.active > 1 ? "s" : ""}</span>}
+        {totalActive > 0 && <span>{totalActive} activo{totalActive > 1 ? "s" : ""}</span>}
         {hasNewErrors && (
           <span className="inline-flex items-center gap-1 text-danger">
             <span className="h-2 w-2 rounded-full bg-danger" /> {summary.failed} con error
           </span>
         )}
-        {summary.active === 0 && !hasNewErrors && <span className="text-muted-foreground">Trabajos</span>}
+        {totalActive === 0 && !hasNewErrors && <span className="text-muted-foreground">Trabajos</span>}
       </button>
     </>
   );
