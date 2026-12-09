@@ -1,12 +1,12 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
+import { openJobsDock } from "@/lib/jobs-dock-events";
 import { toast } from "sonner";
 import { useConfirm } from "@/components/use-confirm";
 import { aMoneda, fechaHoy, post, MARCADOR_PAGINA } from "../api";
 import { AdsetsStep } from "../adsets";
 import { LanguageEditor, resumenEditor } from "../language-editor";
-import { Cola } from "../cola";
 import { calcularPrevision } from "../prevision";
 import { BarraSync } from "./barra-sync";
 import { cuerpoClonado, textoConfirmacion } from "./lanzar";
@@ -45,7 +45,6 @@ export function ClonerV2View({ puedeEscribir }: { puedeEscribir: boolean }) {
   const [nombre, setNombre] = useState<Nombre>({ producto: "", geo: "", angulo: "", final: "" });
   const [abierto, setAbierto] = useState<Record<string, boolean>>({});
   const [recientes, setRecientes] = useState<Reciente[]>([]);
-  const [versionCola, setVersionCola] = useState(0);
   const [encolando, setEncolando] = useState(false);
   const { confirmar, dialogo } = useConfirm();
   const recordada = useRef(false);
@@ -109,8 +108,6 @@ export function ClonerV2View({ puedeEscribir }: { puedeEscribir: boolean }) {
     setEncolando(true);
     try {
       await post<{ trabajo: string }>("clonar", cuerpoClonado(o, d.destinos, nombre.final, dryRun));
-      setVersionCola((v) => v + 1);
-      setAbierto((a) => ({ ...a, cola: true }));
       if (!dryRun) {
         d.marcarUsadas();
         leerContexto().then((ctx) => ctx && setRecientes(ctx.recientes));
@@ -119,6 +116,7 @@ export function ClonerV2View({ puedeEscribir }: { puedeEscribir: boolean }) {
         dryRun
           ? "Simulación en cola: no se creará nada en Meta"
           : "Clonación en cola. Puedes preparar la siguiente mientras se hace.",
+        { action: { label: "Ver en Trabajos", onClick: () => openJobsDock("clonaciones") } },
       );
     } catch (e) {
       toast.error(e instanceof Error ? e.message : "No se pudo lanzar");
@@ -218,15 +216,6 @@ export function ClonerV2View({ puedeEscribir }: { puedeEscribir: boolean }) {
             ) : (
               <p className="text-sm text-muted-foreground">Elige una campaña para ver sus adsets.</p>
             )}
-          </Plegable>
-
-          <Plegable
-            titulo="Cola de clonaciones"
-            resumen="lo que está en marcha y lo último que terminó"
-            abierto={Boolean(abierto.cola)}
-            onAlternar={() => alternar("cola")}
-          >
-            <Cola version={versionCola} puedeEscribir={puedeEscribir} />
           </Plegable>
         </div>
 

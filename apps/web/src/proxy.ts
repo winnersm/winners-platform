@@ -68,13 +68,13 @@ export default auth((req: NextRequest & { auth: unknown }) => {
 
 export const config = {
   matcher: [
-    // Todo salvo estáticos, imágenes y las rutas de autenticación de Auth.js.
+    // Todo salvo estáticos, imágenes, sonidos y las rutas de autenticación de Auth.js.
     //
     // La subida de vídeos del clonador también queda fuera, y no por capricho:
     // Next bufferea en el proxy el cuerpo de lo que pasa por aquí, con un tope
     // de 10 MB, y **trunca sin fallar** lo que se pase. Un vídeo de anuncio
     // llegaba cortado a Meta sin que nadie se enterara. Esa ruta comprueba la
     // sesión y el permiso por su cuenta (assertScope), así que no pierde nada.
-    "/((?!api/auth|api/cloner/video|_next/static|_next/image|favicon.ico|.*\\.(?:svg|png|jpg|jpeg|gif|webp|ico)$).*)",
+    "/((?!api/auth|api/cloner/video|_next/static|_next/image|favicon.ico|.*\\.(?:svg|png|jpg|jpeg|gif|webp|ico|ogg|mp3)$).*)",
   ],
 };

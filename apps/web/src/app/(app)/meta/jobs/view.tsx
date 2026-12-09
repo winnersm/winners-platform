@@ -1,19 +1,27 @@
 "use client";
 
 import { useEffect, useState, useCallback } from "react";
-import { RefreshCw, Briefcase } from "lucide-react";
+import { RefreshCw, Briefcase, CopyPlus } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Skeleton } from "@/components/ui/skeleton";
 import { JobList, JobTabs, type Job } from "@/components/job-list";
 import { groupJobs, splitByTab, tabCounts, type JobTab } from "@/lib/job-groups";
+import { Cola } from "@/app/(app)/cloner/cola";
+import { SaveTemplateDialog, type PeticionPlantilla } from "@/app/(app)/cloner/save-template-dialog";
 
-export default function JobsView() {
+export default function JobsView({
+  clonaciones,
+}: {
+  /** null si el usuario no tiene acceso al clonador. */
+  clonaciones: { puedeEscribir: boolean } | null;
+}) {
   const [jobs, setJobs] = useState<Job[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [chosenTab, setChosenTab] = useState<JobTab | null>(null);
   const [now, setNow] = useState(0);
+  const [peticionPlantilla, setPeticionPlantilla] = useState<PeticionPlantilla | null>(null);
 
   const load = useCallback(async () => {
     const res = await fetch("/api/jobs");
@@ -74,6 +82,35 @@ export default function JobsView() {
         </div>
       ) : (
         <JobList groups={tabs[tab]} tab={tab} now={now} onChanged={load} />
+      )}
+
+      {clonaciones && (
+        <section className="space-y-3 border-t pt-4">
+          <div className="flex items-center gap-2">
+            <CopyPlus className="h-4 w-4 text-muted-foreground" />
+            <h2 className="text-sm font-semibold">Cola de clonaciones</h2>
+          </div>
+          <Cola
+            version={0}
+            puedeEscribir={clonaciones.puedeEscribir}
+            onGuardarPlantilla={
+              clonaciones.puedeEscribir
+                ? (campana, alias) =>
+                    setPeticionPlantilla({
+                      alias,
+                      campana,
+                      nombreSugerido: "",
+                      nota: `guardada desde la campaña ya creada ${campana}`,
+                    })
+                : undefined
+            }
+          />
+          <SaveTemplateDialog
+            key={peticionPlantilla?.campana ?? "ninguna"}
+            peticion={peticionPlantilla}
+            onClose={() => setPeticionPlantilla(null)}
+          />
+        </section>
       )}
     </div>
   );

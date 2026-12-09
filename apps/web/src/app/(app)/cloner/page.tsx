@@ -9,8 +9,8 @@ export default async function ClonerPage() {
   const user = await requireScope("CLONER", "clonar");
   const puedeEscribir = canScope(user, "CLONER", "clonar", "WRITE");
 
-  // Lo que haya en marcha lo enseña la propia cola, dentro del paso 6: ahí se
-  // ve de todo el mundo, con su progreso y la opción de pararlo.
+  // Lo que haya en marcha se ve en Trabajos (/meta/jobs): ahí está la cola de
+  // todo el mundo, con su progreso y la opción de pararla.
   return (
     <div>
       <PageHeader

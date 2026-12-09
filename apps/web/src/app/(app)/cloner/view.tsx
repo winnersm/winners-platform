@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { openJobsDock } from "@/lib/jobs-dock-events";
 import { toast } from "sonner";
 import { Search, Play, FlaskConical, Save, AlertTriangle, Loader2 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
@@ -27,7 +28,6 @@ import {
   LanguageEditor, ESTADO_VACIO, edicionesParaEnviar, resumenEditor,
   type EstadoEditor,
 } from "./language-editor";
-import { Cola } from "./cola";
 import { SaveTemplateDialog, type PeticionPlantilla } from "./save-template-dialog";
 
 /**
@@ -78,9 +78,7 @@ export function ClonerView({ puedeEscribir }: { puedeEscribir: boolean }) {
 
   // Paso 6 — lanzamiento
   // Lanzar ya no bloquea: la clonación se encola y se puede preparar la
-  // siguiente mientras tanto. `versionCola` solo sirve para que la lista se
-  // refresque en cuanto se añade una, sin esperar al siguiente sondeo.
-  const [versionCola, setVersionCola] = useState(0);
+  // siguiente mientras tanto. La cola se sigue desde Trabajos.
   const [encolando, setEncolando] = useState(false);
   const [peticionPlantilla, setPeticionPlantilla] = useState<PeticionPlantilla | null>(null);
 
@@ -293,11 +291,11 @@ export function ClonerView({ puedeEscribir }: { puedeEscribir: boolean }) {
         videos: editor.videos,
         dry_run: dryRun,
       });
-      setVersionCola((n) => n + 1);
       toast.success(
         dryRun
           ? "Simulación en cola: no se creará nada en Meta"
           : "Clonación en cola. Puedes preparar la siguiente mientras se hace.",
+        { action: { label: "Ver en Trabajos", onClick: () => openJobsDock("clonaciones") } },
       );
     } catch (e) {
       toast.error(e instanceof Error ? e.message : "No se pudo lanzar");
@@ -688,23 +686,8 @@ export function ClonerView({ puedeEscribir }: { puedeEscribir: boolean }) {
         <p className="mt-3 text-xs text-muted-foreground">
           Las clonaciones se hacen de una en una. Al lanzar una, puedes seguir
           preparando la siguiente: entra en la cola y se hará cuando le toque.
+          Su progreso se ve en Trabajos.
         </p>
-
-        <div className="mt-5 border-t pt-4">
-          <h3 className="mb-3 text-sm font-medium">Cola de clonaciones</h3>
-          <Cola
-            version={versionCola}
-            puedeEscribir={puedeEscribir}
-            onGuardarPlantilla={(campanaDestino, alias) =>
-              setPeticionPlantilla({
-                alias: alias || aliasDestino,
-                campana: campanaDestino,
-                nombreSugerido: sinMarcador(nombreFinal.trim()),
-                nota: `guardada desde la campaña ya creada ${campanaDestino}`,
-              })
-            }
-          />
-        </div>
       </Paso>
 
       <SaveTemplateDialog

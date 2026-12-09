@@ -14,12 +14,18 @@ export async function GET(req: NextRequest) {
   // pantallas, y traer el historial con sus logs en cada consulta sería pesado.
   if (params.get("summary")) {
     const since = new Date(Date.now() - 24 * 3600 * 1000);
-    const [active, failed, lastFailed] = await Promise.all([
+    const [active, failed, lastFailed, lastCompleted] = await Promise.all([
       prisma.metaJob.count({ where: { status: { in: ["pending", "processing"] } } }),
       prisma.metaJob.count({ where: { status: "failed", updatedAt: { gte: since } } }),
       prisma.metaJob.findFirst({ where: { status: "failed" }, orderBy: { updatedAt: "desc" }, select: { updatedAt: true } }),
+      // Para el sonido de «completado» del panel.
+      prisma.metaJob.findFirst({ where: { status: "completed" }, orderBy: { updatedAt: "desc" }, select: { updatedAt: true } }),
     ]);
-    return NextResponse.json({ active, failed, lastFailedAt: lastFailed?.updatedAt ?? null });
+    return NextResponse.json({
+      active, failed,
+      lastFailedAt: lastFailed?.updatedAt ?? null,
+      lastCompletedAt: lastCompleted?.updatedAt ?? null,
+    });
   }
 
   const batchId = params.get("batchId");

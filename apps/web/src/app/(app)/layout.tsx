@@ -45,7 +45,16 @@ export default async function AppLayout({
           </header>
           <main className="min-w-0 flex-1 p-3 pb-16 md:p-5 md:pb-16">{children}</main>
         </SidebarInset>
-        {canScope(user, "META", "jobs") && <JobsDock />}
+        {(canScope(user, "META", "jobs") || canScope(user, "CLONER", "clonar")) && (
+          <JobsDock
+            meta={canScope(user, "META", "jobs")}
+            clonaciones={
+              canScope(user, "CLONER", "clonar")
+                ? { puedeEscribir: canScope(user, "CLONER", "clonar", "WRITE") }
+                : null
+            }
+          />
+        )}
       </SplitLoaderProvider>
     </SidebarProvider>
   );
