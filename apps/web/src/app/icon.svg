@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="-20 -30 160 160">
+  <defs>
+    <!-- La W de la pantalla de carga (components/split-loader.tsx): mismo trazo, recorte y degradado. -->
+    <clipPath id="c" clipPathUnits="userSpaceOnUse">
+      <rect x="-20" y="14" width="160" height="72"/>
+    </clipPath>
+    <linearGradient id="g" gradientUnits="userSpaceOnUse" x1="0" y1="14" x2="0" y2="86">
+      <stop offset="0" stop-color="#ffffff"/>
+      <stop offset="1" stop-color="#c3cdff"/>
+    </linearGradient>
+    <radialGradient id="h" cx="60" cy="50" r="70" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#5674ff" stop-opacity="0.45"/>
+      <stop offset="0.6" stop-color="#4c6bff" stop-opacity="0.08"/>
+      <stop offset="1" stop-color="#4c6bff" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <rect x="-20" y="-30" width="160" height="160" rx="34" fill="#04070e"/>
+  <rect x="-20" y="-30" width="160" height="160" rx="34" fill="url(#h)"/>
+  <g clip-path="url(#c)">
+    <polyline points="4,-10 36,86 60,36 84,86 116,-10" fill="none" stroke="url(#g)" stroke-width="16" stroke-linejoin="miter" stroke-miterlimit="10"/>
+  </g>
+</svg>
