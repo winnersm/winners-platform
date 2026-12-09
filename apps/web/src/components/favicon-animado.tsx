@@ -21,8 +21,8 @@ import { useEffect } from "react";
  */
 
 const LADO = 64;
-const FOTOGRAMAS = 18;
-const SALTO_MS = 650;
+const FOTOGRAMAS = 24;
+const SALTO_MS = 900;
 const PAUSA_MS = 2600;
 
 // Mismo dibujo que components/split-loader.tsx: viewBox centrado en (60,50).
