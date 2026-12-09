@@ -259,6 +259,8 @@ function prefersLite(): boolean {
   } catch {
     /* sin almacenamiento */
   }
+  // En móvil (pantalla táctil) la GPU no da para 24 copias desenfocadas a 3× de densidad.
+  if (window.matchMedia("(pointer: coarse)").matches) return true;
   const nav = navigator as Navigator & { deviceMemory?: number };
   return (nav.hardwareConcurrency ?? 8) <= 4 || (nav.deviceMemory ?? 8) <= 4;
 }
@@ -600,9 +602,13 @@ function createEngine(els: Elements, hooks: EngineHooks) {
     });
   };
 
+  // Un solo cambio de velocidad: cada cambio obliga a resincronizar las ~60
+  // animaciones con el compositor desde el hilo principal, y si se hace en cada
+  // fotograma mientras la página se monta, las letras dan saltos.
+  // updatePlaybackRate conserva la posición actual sin salto.
   const setRate = (r: number) => {
     rate = r;
-    for (const a of anims) a.playbackRate = r;
+    for (const a of anims) a.updatePlaybackRate(r);
   };
 
   // --- salida: la dibuja JS (la página ya cargó, el hilo principal está libre) ---
@@ -639,7 +645,7 @@ function createEngine(els: Elements, hooks: EngineHooks) {
   // --- bucle de control ---
   const startedAt = performance.now();
   let last = startedAt, raf = 0, lastCheck = -Infinity;
-  let speed = 1, targetSpeed = 1, outroT: number | null = null;
+  let speed = 1, outroT: number | null = null;
   let shownFill = -1;
   const intervals: number[] = [];
 
@@ -659,7 +665,6 @@ function createEngine(els: Elements, hooks: EngineHooks) {
     const rawDt = Math.max(0, now - last);
     const dt = Math.min(0.05, rawDt / 1000);
     last = now;
-    speed += (targetSpeed - speed) * (1 - Math.exp(-dt * 6));
 
     if (outroT === null) {
       if (rawDt > 0 && rawDt < 200 && !document.hidden) intervals.push(rawDt);
@@ -668,15 +673,15 @@ function createEngine(els: Elements, hooks: EngineHooks) {
       if (tEnd === null && now - lastCheck >= CHECK_EVERY_MS) {
         lastCheck = now;
         if (hooks.isLoaded() || waited >= MAX_WAIT * 1000) {
-          targetSpeed = exitSpeed(waited);
+          speed = exitSpeed(waited);
           // Si llegó durante la entrada, sale directo (sin giros); si no, termina el giro en curso.
           tEnd = tau <= INTRO ? INTRO : INTRO + Math.ceil((tau - INTRO) / P.hop - 1e-6) * P.hop;
           // los giros se detienen solos en tEnd (y quedan quietos si JS llega tarde)
           loopIterations = (tEnd - INTRO) / LOOP;
           for (const a of loopAnims) a.effect?.updateTiming({ iterations: loopIterations });
+          setRate(speed);
         }
       }
-      if (Math.abs(speed - rate) > 0.03) setRate(speed);
       if (tEnd !== null && tau >= tEnd - 1e-3) {
         outroT = 0;
         startOutro();

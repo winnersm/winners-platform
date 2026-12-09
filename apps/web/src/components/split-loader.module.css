@@ -53,8 +53,9 @@
   transform: translateY(-50%);
   opacity: 0;
   pointer-events: none;
+  /* sin mix-blend-mode: fusionar una capa de pantalla completa en cada fotograma
+     es de lo más caro para la GPU, y sobre el fondo oscuro apenas se nota */
   background: radial-gradient(50% 50% at 50% 50%, rgba(86, 116, 255, 0.42), rgba(76, 107, 255, 0.1) 42%, transparent 70%);
-  mix-blend-mode: screen;
 }
 
 .seam {
@@ -143,11 +144,7 @@
   opacity: 0;
 }
 
-/* Modo ligero (equipos con poca GPU): sin fusión de capas ni sombra en las letras. */
-.lite .glow {
-  mix-blend-mode: normal;
-}
-
+/* Modo ligero (equipos con poca GPU o móviles): sin sombra en las letras. */
 .lite .main {
   filter: none;
 }
