@@ -20,9 +20,12 @@ import { useEffect } from "react";
  * que un tic perdido no atasca la animación.
  */
 
-const LADO = 64;
-const FOTOGRAMAS = 24;
-const SALTO_MS = 900;
+// La pestaña lo pinta a 16 px (32 en pantallas densas): más grande solo pesa
+// más al cambiar de fotograma.
+const LADO = 32;
+const SALTO_MS = 1100;
+/** 60 fotogramas por segundo durante el salto. */
+const FOTOGRAMAS = Math.round((SALTO_MS / 1000) * 60);
 const PAUSA_MS = 2600;
 
 // Mismo dibujo que components/split-loader.tsx: viewBox centrado en (60,50).
