@@ -9,11 +9,15 @@ import { useEffect } from "react";
  *
  * Los navegadores no animan un SVG usado como favicon (Chrome enseña solo el
  * primer fotograma), así que los fotogramas se dibujan una vez en un canvas y
- * se van poniendo en el <link rel="icon">. `app/icon.svg` queda como icono
- * fijo antes de que cargue el JS y para quien prefiere menos movimiento.
+ * se van poniendo en los <link rel="icon">. Hay que cambiarlos TODOS: Next
+ * declara `app/icon.svg` con `sizes="any"` y Chrome prefiere ese a cualquier
+ * PNG añadido después. `icon.svg` queda como icono fijo antes de que cargue
+ * el JS y para quien prefiere menos movimiento.
  *
- * Con la pestaña en segundo plano el navegador frena los temporizadores a uno
- * por segundo: ahí el salto se ve a saltos, pero la letra sigue cambiando.
+ * El reloj es un Web Worker: los temporizadores de la página se frenan (a uno
+ * por segundo, y a uno por minuto tras un rato en segundo plano) y el salto no
+ * se veía; los de un worker no. Cada tic calcula el fotograma por la hora, así
+ * que un tic perdido no atasca la animación.
  */
 
 const LADO = 64;
@@ -90,38 +94,67 @@ export function FaviconAnimado() {
     const aM = salto(ctx, 0);
     const aW = salto(ctx, Math.PI);
 
-    // Un <link> propio, el último del <head>: es el que usa el navegador.
-    const link = document.createElement("link");
-    link.rel = "icon";
-    link.type = "image/png";
-    link.href = aM[0];
-    document.head.appendChild(link);
+    // Un <link> propio por si Next no ha puesto ninguno.
+    const propio = document.createElement("link");
+    propio.rel = "icon";
+    document.head.appendChild(propio);
+    const originales = new Map<HTMLLinkElement, { href: string; type: string; sizes: string }>();
 
-    let vivo = true;
-    let espera: ReturnType<typeof setTimeout>;
-    let enM = false;
-
-    function animar() {
-      const marcos = enM ? aW : aM;
-      const inicio = performance.now();
-      const paso = () => {
-        if (!vivo) return;
-        const t = Math.min((performance.now() - inicio) / SALTO_MS, 1);
-        link.href = marcos[Math.round(t * FOTOGRAMAS)];
-        if (t < 1) espera = setTimeout(paso, SALTO_MS / FOTOGRAMAS);
-        else {
-          enM = !enM;
-          espera = setTimeout(animar, PAUSA_MS);
+    function poner(href: string) {
+      document.querySelectorAll<HTMLLinkElement>('link[rel~="icon"]').forEach((l) => {
+        if (l !== propio && !originales.has(l)) {
+          originales.set(l, {
+            href: l.getAttribute("href") ?? "",
+            type: l.getAttribute("type") ?? "",
+            sizes: l.getAttribute("sizes") ?? "",
+          });
+          l.removeAttribute("sizes");
         }
-      };
-      paso();
+        l.type = "image/png";
+        l.href = href;
+      });
     }
-    espera = setTimeout(animar, PAUSA_MS);
+    poner(aM[0]);
+
+    const CICLO = PAUSA_MS + SALTO_MS;
+    const inicio = performance.now();
+    let actual = "";
+    function tic() {
+      const t = (performance.now() - inicio) % (2 * CICLO);
+      const vuelta = t < CICLO ? aM : aW;
+      const u = t % CICLO;
+      const marco = u < PAUSA_MS ? vuelta[0] : vuelta[Math.min(FOTOGRAMAS, Math.round(((u - PAUSA_MS) / SALTO_MS) * FOTOGRAMAS))];
+      if (marco !== actual) {
+        actual = marco;
+        poner(marco);
+      }
+    }
+
+    const intervalo = Math.round(SALTO_MS / FOTOGRAMAS);
+    let worker: Worker | null = null;
+    let reserva: ReturnType<typeof setInterval> | undefined;
+    let url = "";
+    try {
+      url = URL.createObjectURL(
+        new Blob([`setInterval(() => postMessage(0), ${intervalo});`], { type: "text/javascript" }),
+      );
+      worker = new Worker(url);
+      worker.onmessage = tic;
+    } catch {
+      // Sin workers: el temporizador de la página, aunque se frene.
+      reserva = setInterval(tic, intervalo);
+    }
 
     return () => {
-      vivo = false;
-      clearTimeout(espera);
-      link.remove();
+      worker?.terminate();
+      if (url) URL.revokeObjectURL(url);
+      clearInterval(reserva);
+      propio.remove();
+      originales.forEach((o, l) => {
+        l.href = o.href;
+        if (o.type) l.type = o.type;
+        if (o.sizes) l.setAttribute("sizes", o.sizes);
+      });
     };
   }, []);
 
