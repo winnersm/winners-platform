@@ -36,7 +36,7 @@ import requests
 
 from . import clonado, idiomas, store
 from .campos import AD_FIELDS, ADSET_FIELDS, CAMPAIGN_FIELDS
-from .fbapi import ApiError, Graph, norm_account
+from .fbapi import ApiError, Graph, avisar_esperas, norm_account
 
 logging.basicConfig(
     level=logging.INFO,
@@ -394,6 +394,9 @@ def _ejecutar_clonado(trabajo_id: str, body: Dict[str, Any]) -> None:
     def anota(texto: str) -> None:
         store.anotar(trabajo_id, texto)
 
+    # Las esperas por límite de Meta también van al trabajo: la pantalla las
+    # muestra como «esperando a Meta» en vez de parecer colgada.
+    avisar_esperas(anota)
     try:
         alias_origen = body["alias_origen"]
         campana = body.get("campana") or ""
@@ -496,6 +499,7 @@ def _ejecutar_clonado(trabajo_id: str, body: Dict[str, Any]) -> None:
         # Los vídeos descargados se comparten entre las cuentas de esta corrida;
         # ya no hacen falta.
         clonado.limpiar_cache_videos()
+        avisar_esperas(None)
 
 
 def api_plantillas_listar(_q, _b):

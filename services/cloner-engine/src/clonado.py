@@ -416,6 +416,8 @@ class Clonador:
             return nuevo
         except (ApiError, requests.RequestException, KeyError, IndexError) as e:
             self.fallos.append("imagen {}: {}".format(hash_origen[:12], e))
+            # También al registro: la pantalla enseña los FALLO mientras corre.
+            self.log("      FALLO imagen {}: {}".format(hash_origen[:12], e))
             return None
 
     def _mapear_video(self, video_id: str) -> Optional[str]:
@@ -458,6 +460,8 @@ class Clonador:
             return nuevo
         except (ApiError, requests.RequestException, OSError, KeyError) as e:
             self.fallos.append("video {}: {}".format(video_id, e))
+            # También al registro: la pantalla enseña los FALLO mientras corre.
+            self.log("      FALLO video {}: {}".format(video_id, e))
             return None
 
     # -- targeting y promoted_object -------------------------------------

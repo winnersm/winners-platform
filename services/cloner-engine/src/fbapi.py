@@ -4,6 +4,7 @@
 import json
 import os
 import sys
+import threading
 import time
 from typing import Any, Dict, List, Optional
 
@@ -74,6 +75,17 @@ def require(cfg: Dict[str, str], *keys: str) -> None:
         sys.exit("Faltan valores en .env: {}".format(", ".join(missing)))
 
 
+# A quien avisar, en este hilo, cuando se espera por un rate limit. El clonado
+# lo apunta a la línea de su trabajo: sin esto la espera solo salía en el log
+# del contenedor y en pantalla parecía que el trabajo se había colgado.
+_hilo = threading.local()
+
+
+def avisar_esperas(fn) -> None:
+    """Manda a `fn(texto)` los avisos de espera de este hilo (None para quitarlo)."""
+    _hilo.aviso = fn
+
+
 class Graph:
     """Wrapper sobre el Graph API con reintentos ante rate limit."""
 
@@ -120,12 +132,16 @@ class Graph:
 
             if code in RATE_LIMIT_CODES and attempt <= self.max_retries:
                 wait = min(300, 30 * (2 ** (attempt - 1)))
-                print(
-                    "  ! rate limit (code {}) — esperando {}s [intento {}/{}]".format(
-                        code, wait, attempt, self.max_retries
-                    ),
-                    flush=True,
+                texto = "  ! rate limit (code {}) — esperando {}s [intento {}/{}]".format(
+                    code, wait, attempt, self.max_retries
                 )
+                print(texto, flush=True)
+                aviso = getattr(_hilo, "aviso", None)
+                if aviso:
+                    try:
+                        aviso(texto)
+                    except Exception:   # noqa: BLE001 — avisar no puede romper la llamada
+                        pass
                 time.sleep(wait)
                 continue
             raise ApiError(err, path)
