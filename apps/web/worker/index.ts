@@ -6,7 +6,7 @@ import { prisma, Prisma } from "@winners/db";
 import { duplicateCampaign, duplicateAdsets, duplicateAds, getAccountCooldown, setAccountCooldown, FatalAdError, listActiveDescendants, getPauser, invalidateAccountCaches } from "@/lib/meta-api";
 import { patchListingSnapshotStatus } from "@/lib/listing-sync";
 import { MetaApiError, isRateLimitKind, serializeError, userLine } from "@/lib/meta-errors";
-import { createPBIA, syncActiveAds, syncAllFanpages } from "@/lib/fanpages-api";
+import { createPBIA, syncActiveAds, syncAllFanpages, syncPBIA } from "@/lib/fanpages-api";
 import { DASHBOARD_DAILY_PRESETS, DASHBOARD_HOURLY_PRESETS, syncAllDashboards } from "@/lib/dashboard-sync";
 import { DAILY_HISTORY_PRESETS, LISTING_PRESETS, WEEKLY_HISTORY_PRESETS, syncAllListings, syncListingsForAccount } from "@/lib/listing-sync";
 import { syncAllSpendDaily } from "@/lib/spend-history";
@@ -282,6 +282,34 @@ async function runJob(bullJob: BullJob, jobId: string, logs: LogEntry[], token?:
         await prisma.metaJob.update({
           where: { id: jobId },
           data: { status: "completed", progress: 100, output: { total, ok, results }, logs },
+        });
+        break;
+      }
+
+      case "VERIFY_PBIA": {
+        // Verificar el PBIA de las páginas en el servidor: antes lo hacía el
+        // navegador por lotes y se cortaba al cerrar la pestaña. Sin `pageIds`,
+        // todas las páginas de la operación.
+        const { pageIds: pedidas, operationId } = bullJob.data as { pageIds?: string[]; operationId?: string };
+        const pageIds = pedidas?.length
+          ? pedidas
+          : (await prisma.fanpage.findMany({
+              where: operationId ? { operationId } : {},
+              select: { pageId: true },
+              orderBy: { name: "asc" },
+            })).map((p) => p.pageId);
+        const total = pageIds.length;
+        let conPbia = 0, sinPbia = 0;
+        for (let i = 0; i < total; i += 50) {
+          await checkCancelled();
+          const estado = await syncPBIA(pageIds.slice(i, i + 50), operationId);
+          for (const ig of Object.values(estado)) { if (ig) conPbia++; else sinPbia++; }
+          const hechas = Math.min(total, i + 50);
+          await cb(Math.round((hechas / Math.max(1, total)) * 100), `PBIA ${hechas}/${total} (${conPbia} con PBIA)`);
+        }
+        await prisma.metaJob.update({
+          where: { id: jobId },
+          data: { status: "completed", progress: 100, output: { total, conPbia, sinPbia }, logs },
         });
         break;
       }

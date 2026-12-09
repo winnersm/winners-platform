@@ -163,23 +163,39 @@ export default function FanpagesView() {
 
   useEffect(() => { loadPages(); }, [loadPages]);
 
-  // Verificar el estado PBIA en lotes (progresivo, cacheado en el server).
+  // Verificar el PBIA es un job del worker: sigue aunque se cierre la pestaña.
+  // Mientras esta siga abierta, se espera a que acabe y se recarga la tabla.
   const verifyPbia = useCallback(async (ids: string[]) => {
     if (ids.length === 0) return;
     setVerifying(true);
     const myRun = ++verifyRun.current;
     try {
-      for (let i = 0; i < ids.length; i += 50) {
+      const res = await fetch("/api/fanpages/pbia/verify", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        // Todas las de la operación si no hay filtro: el job las lee de la base.
+        body: JSON.stringify(ids.length === pages.length ? {} : { pageIds: ids }),
+      });
+      const json = await res.json();
+      if (!res.ok || !json.jobId) { toast.error(json.error ?? "No se pudo lanzar la verificación"); return; }
+      notifyJobsChanged();
+      toast.success(`Verificando PBIA de ${ids.length} páginas en el servidor (job en segundo plano)`, {
+        action: { label: "Ver trabajos", onClick: openJobsDock },
+      });
+      for (let i = 0; i < 360; i++) {
+        await new Promise((r) => setTimeout(r, 5000));
         if (myRun !== verifyRun.current) return;
-        const chunk = ids.slice(i, i + 50);
-        const res = await fetch(`/api/fanpages/pbia?pageIds=${chunk.join(",")}`);
-        const json = await res.json();
-        if (json.status) setPbia((prev) => ({ ...prev, ...json.status }));
+        const r = await fetch(`/api/jobs/${json.jobId}`, { cache: "no-store" }).catch(() => null);
+        const estado = r && r.ok ? ((await r.json()) as { job?: { status?: string } }).job?.status : undefined;
+        if (estado && estado !== "pending" && estado !== "processing") break;
       }
+      await loadPages();
+    } catch {
+      toast.error("Error de red");
     } finally {
       if (myRun === verifyRun.current) setVerifying(false);
     }
-  }, []);
+  }, [pages.length, loadPages]);
 
   // Listas únicas para los dropdowns (ordenadas).
   const bmOptions = Array.from(new Map(pages.filter((p) => p.bm).map((p) => [p.bm!.id, p.bm!.name])).entries())

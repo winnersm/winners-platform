@@ -18,6 +18,7 @@ export const SOURCE_LABELS: Record<string, string> = {
   SYNC_ACCOUNTS: "Sincronización de cuentas",
   SYNC_ACTIVE_ADS: "Sincronización de anuncios activos",
   CREATE_PBIA_BULK: "Creación de PBIA",
+  VERIFY_PBIA: "Verificación de PBIA",
   DUPLICATE_CAMPAIGN: "Duplicar campañas",
   DUPLICATE_ADSET: "Duplicar ad sets",
   DUPLICATE_AD: "Duplicar anuncios",

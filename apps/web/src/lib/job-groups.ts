@@ -25,6 +25,7 @@ const KIND_BY_TYPE: Record<string, JobKind> = {
   DUPLICATE_AD: "ad",
   SYNC_ACTIVE_ADS: "sync",
   CREATE_PBIA_BULK: "pbia",
+  VERIFY_PBIA: "pbia",
   PAUSE_CASCADE: "pause",
 };
 export const kindOf = (type: string): JobKind => KIND_BY_TYPE[type] ?? "other";
@@ -122,7 +123,11 @@ function subjectOf(kind: JobKind, jobs: JobLike[]): string {
     return `Pausar ${names.length <= 1 ? names[0] || "campaña" : plural(names.length, "campaña", "campañas")} y lo que tiene debajo`;
   }
   if (kind === "sync") return "Conteo de ads activos";
-  if (kind === "pbia") return "Crear cuentas de Instagram (PBIA)";
+  if (kind === "pbia") {
+    return jobs[0]?.type === "VERIFY_PBIA"
+      ? "Verificar cuentas de Instagram (PBIA)"
+      : "Crear cuentas de Instagram (PBIA)";
+  }
   return "Trabajo";
 }
 
@@ -153,6 +158,12 @@ function resultOf(kind: JobKind, jobs: JobLike[]): string {
   if (kind === "sync") {
     const o = jobs[0]?.output;
     return o ? `${numberOf(o.totalActive)} ads activos${o.totalPaused != null ? ` y ${numberOf(o.totalPaused)} pausados` : ""} en ${plural(numberOf(o.accounts), "cuenta", "cuentas")}` : "";
+  }
+  if (kind === "pbia" && jobs[0]?.type === "VERIFY_PBIA") {
+    const o = jobs[0]?.output;
+    return o
+      ? `${numberOf(o.conPbia)} con PBIA de ${plural(numberOf(o.total), "página", "páginas")}`
+      : "";
   }
   if (kind === "pbia") {
     const o = jobs[0]?.output;
