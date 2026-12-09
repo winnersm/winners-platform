@@ -2,16 +2,9 @@
 const OPEN = "jobs-dock:open";
 const CHANGED = "jobs-dock:changed";
 
-export type JobsDockSeccion = "meta" | "clonaciones";
-
-/**
- * Abre el panel sin salir de la pantalla actual. Con `seccion`, en esa pestaña
- * (sin ella se queda en la última). Se tipa aparte porque también se pasa
- * directo como `onClick`, que mandaría el evento del ratón.
- */
-export function openJobsDock(seccion?: JobsDockSeccion | unknown) {
-  const detail = seccion === "meta" || seccion === "clonaciones" ? seccion : undefined;
-  window.dispatchEvent(new CustomEvent(OPEN, { detail }));
+/** Abre el panel sin salir de la pantalla actual. */
+export function openJobsDock() {
+  window.dispatchEvent(new Event(OPEN));
 }
 
 /** Avisa de que se encoló algo: el panel se actualiza sin esperar a su próxima consulta. */

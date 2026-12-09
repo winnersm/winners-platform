@@ -1,13 +1,14 @@
 "use client";
 
 import { useEffect, useState, useCallback } from "react";
-import { RefreshCw, Briefcase, CopyPlus } from "lucide-react";
+import { RefreshCw, Briefcase } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Skeleton } from "@/components/ui/skeleton";
 import { JobList, JobTabs, type Job } from "@/components/job-list";
 import { groupJobs, splitByTab, tabCounts, type JobTab } from "@/lib/job-groups";
-import { Cola } from "@/app/(app)/cloner/cola";
+import { useClonaciones } from "@/app/(app)/cloner/use-clonaciones";
+import { clonacionesPorPestana, filasClonacion } from "@/components/clonacion-entry";
 import { SaveTemplateDialog, type PeticionPlantilla } from "@/app/(app)/cloner/save-template-dialog";
 
 export default function JobsView({
@@ -22,6 +23,8 @@ export default function JobsView({
   const [chosenTab, setChosenTab] = useState<JobTab | null>(null);
   const [now, setNow] = useState(0);
   const [peticionPlantilla, setPeticionPlantilla] = useState<PeticionPlantilla | null>(null);
+  // Las clonaciones van por otro motor, pero se listan con los demás trabajos.
+  const clones = useClonaciones({ activo: clonaciones !== null, atento: true });
 
   const load = useCallback(async () => {
     const res = await fetch("/api/jobs");
@@ -46,9 +49,24 @@ export default function JobsView({
   }, [jobs, load]);
 
   const tabs = splitByTab(groupJobs(jobs), now);
+  const ahora = Math.max(now, clones.ahora);
+  const clTabs = clonacionesPorPestana(clones.lista ?? [], ahora);
+  const metaCounts = tabCounts(tabs);
+  const counts = { active: metaCounts.active + clTabs.active.length, failed: metaCounts.failed + clTabs.failed.length };
   // Sin elegir: lo que pide atención primero.
-  const tab: JobTab = chosenTab ?? (tabs.active.length ? "active" : tabs.failed.length ? "failed" : "history");
-  const activeCount = jobs.filter(j => j.status === "pending" || j.status === "processing").length;
+  const tab: JobTab = chosenTab ?? (counts.active ? "active" : counts.failed ? "failed" : "history");
+  const activeCount = counts.active;
+  const extra = clonaciones
+    ? filasClonacion(clTabs[tab], {
+        detalles: clones.detalles, now: ahora, compact: false,
+        puedeEscribir: clonaciones.puedeEscribir, onAbrir: clones.pedirDetalle, onCambio: clones.refrescar,
+        onGuardarPlantilla: clonaciones.puedeEscribir
+          ? (campana, alias) => setPeticionPlantilla({
+              alias, campana, nombreSugerido: "", nota: `guardada desde la campaña ya creada ${campana}`,
+            })
+          : undefined,
+      })
+    : [];
 
   return (
     <div className="space-y-4">
@@ -63,8 +81,8 @@ export default function JobsView({
           )}
         </div>
         <div className="flex items-center gap-2">
-          <JobTabs tab={tab} onChange={setChosenTab} counts={tabCounts(tabs)} />
-          <Button variant="ghost" size="sm" onClick={load} title="Actualizar">
+          <JobTabs tab={tab} onChange={setChosenTab} counts={counts} />
+          <Button variant="ghost" size="sm" onClick={() => { load(); clones.refrescar(); }} title="Actualizar">
             <RefreshCw className="h-4 w-4" />
           </Button>
         </div>
@@ -81,37 +99,14 @@ export default function JobsView({
           {Array.from({ length: 5 }).map((_, i) => <Skeleton key={i} className="h-14 rounded-lg" />)}
         </div>
       ) : (
-        <JobList groups={tabs[tab]} tab={tab} now={now} onChanged={load} />
+        <JobList groups={tabs[tab]} tab={tab} now={now} onChanged={load} extra={extra} />
       )}
 
-      {clonaciones && (
-        <section className="space-y-3 border-t pt-4">
-          <div className="flex items-center gap-2">
-            <CopyPlus className="h-4 w-4 text-muted-foreground" />
-            <h2 className="text-sm font-semibold">Cola de clonaciones</h2>
-          </div>
-          <Cola
-            version={0}
-            puedeEscribir={clonaciones.puedeEscribir}
-            onGuardarPlantilla={
-              clonaciones.puedeEscribir
-                ? (campana, alias) =>
-                    setPeticionPlantilla({
-                      alias,
-                      campana,
-                      nombreSugerido: "",
-                      nota: `guardada desde la campaña ya creada ${campana}`,
-                    })
-                : undefined
-            }
-          />
-          <SaveTemplateDialog
-            key={peticionPlantilla?.campana ?? "ninguna"}
-            peticion={peticionPlantilla}
-            onClose={() => setPeticionPlantilla(null)}
-          />
-        </section>
-      )}
+      <SaveTemplateDialog
+        key={peticionPlantilla?.campana ?? "ninguna"}
+        peticion={peticionPlantilla}
+        onClose={() => setPeticionPlantilla(null)}
+      />
     </div>
   );
 }

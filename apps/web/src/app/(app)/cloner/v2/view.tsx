@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import { openJobsDock } from "@/lib/jobs-dock-events";
+import { notifyJobsChanged, openJobsDock } from "@/lib/jobs-dock-events";
 import { toast } from "sonner";
 import { useConfirm } from "@/components/use-confirm";
 import { aMoneda, fechaHoy, post, MARCADOR_PAGINA } from "../api";
@@ -112,11 +112,12 @@ export function ClonerV2View({ puedeEscribir }: { puedeEscribir: boolean }) {
         d.marcarUsadas();
         leerContexto().then((ctx) => ctx && setRecientes(ctx.recientes));
       }
+      notifyJobsChanged();
       toast.success(
         dryRun
           ? "Simulación en cola: no se creará nada en Meta"
           : "Clonación en cola. Puedes preparar la siguiente mientras se hace.",
-        { action: { label: "Ver en Trabajos", onClick: () => openJobsDock("clonaciones") } },
+        { action: { label: "Ver en Trabajos", onClick: openJobsDock } },
       );
     } catch (e) {
       toast.error(e instanceof Error ? e.message : "No se pudo lanzar");

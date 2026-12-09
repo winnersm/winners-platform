@@ -4,20 +4,21 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { Briefcase, ExternalLink, Loader2, RefreshCw, X } from "lucide-react";
-import { Cola } from "@/app/(app)/cloner/cola";
-import { listarTrabajos } from "@/app/(app)/cloner/api";
+import { useClonaciones, esViva } from "@/app/(app)/cloner/use-clonaciones";
+import { fechaMotor } from "@/app/(app)/cloner/progreso-clonacion";
+import { clonacionesPorPestana, filasClonacion } from "@/components/clonacion-entry";
 import { playJobDone } from "@/lib/job-sound";
 import { Button } from "@/components/ui/button";
 import { JobList, JobTabs, type Job } from "@/components/job-list";
 import { groupJobs, splitByTab, tabCounts, type JobTab } from "@/lib/job-groups";
-import { JOBS_DOCK_EVENTS, type JobsDockSeccion } from "@/lib/jobs-dock-events";
+import { JOBS_DOCK_EVENTS } from "@/lib/jobs-dock-events";
 
 // Panel flotante de Trabajos, disponible en toda la plataforma. No bloquea la
 // pantalla: se puede seguir trabajando con él abierto.
 //  - Cerrado solo pide contadores (?summary=1), porque corre en todas las páginas.
 //  - Abierto pide la lista completa.
-//  - La pestaña Clonaciones muestra la cola del clonador, que va por otro motor;
-//    solo pregunta por ella mientras está a la vista.
+//  - Las clonaciones van por otro motor, pero son trabajos de Meta como los
+//    demás: salen en la misma lista, marcadas como «Clonación».
 const POLL_OPEN_MS = 4_000;
 const POLL_ACTIVE_MS = 8_000;
 const POLL_IDLE_MS = 60_000;
@@ -38,11 +39,6 @@ export function JobsDock({
 }) {
   const pathname = usePathname();
   const [open, setOpen] = useState(false);
-  const [seccion, setSeccion] = useState<JobsDockSeccion>(meta ? "meta" : "clonaciones");
-  // Sube cuando alguien avisa de un cambio, para que la cola se refresque ya.
-  const [versionCola, setVersionCola] = useState(0);
-  const conClonaciones = clonaciones !== null;
-  const conClonacionesRef = useRef(conClonaciones);
   const [tab, setTab] = useState<JobTab>("active");
   const [summary, setSummary] = useState({ active: 0, failed: 0, lastFailedAt: null as string | null });
   const [seenAt, setSeenAt] = useState<string | null>(null);
@@ -57,9 +53,19 @@ export function JobsDock({
   // estaba terminado al cargar la página no suena.
   const lastCompletedRef = useRef<string | null>(null);
   const clonesDoneRef = useRef<Set<string> | null>(null);
-  const clonesActiveRef = useRef(0);
-  // Clonaciones en cola o en curso: cuentan en el botón aunque el panel esté cerrado.
-  const [clonesActive, setClonesActive] = useState(0);
+
+  const clones = useClonaciones({ activo: clonaciones !== null, atento: open });
+  const clonesList = clones.lista;
+  const refreshClones = clones.refrescar;
+
+  // Una clonación recién terminada también suena.
+  useEffect(() => {
+    if (!clonesList) return;
+    const done = new Set(clonesList.filter(t => t.estado === "terminado").map(t => t.id));
+    const prev = clonesDoneRef.current;
+    clonesDoneRef.current = done;
+    if (prev && [...done].some(id => !prev.has(id))) playJobDone();
+  }, [clonesList]);
 
   // Un trabajo de Meta completado desde la última consulta → sonido.
   const noteCompleted = useCallback((at: string | null) => {
@@ -68,21 +74,7 @@ export function JobsDock({
     if (prev !== null && at && at > prev) playJobDone();
   }, []);
 
-  // Igual con las clonaciones, que van por otro motor.
-  const refreshClones = useCallback(async () => {
-    try {
-      const lista = await listarTrabajos();
-      clonesActiveRef.current = lista.filter(t => t.estado === "en cola" || t.estado === "en curso").length;
-      setClonesActive(clonesActiveRef.current);
-      const done = new Set(lista.filter(t => t.estado === "terminado").map(t => t.id));
-      const prev = clonesDoneRef.current;
-      clonesDoneRef.current = done;
-      if (prev && [...done].some(id => !prev.has(id))) playJobDone();
-    } catch { /* se reintenta en la siguiente consulta */ }
-  }, []);
-
   const refresh = useCallback(async () => {
-    if (conClonacionesRef.current) void refreshClones();
     if (!meta) return;
     try {
       if (openRef.current) {
@@ -111,7 +103,7 @@ export function JobsDock({
     } catch {
       if (openRef.current) setError(true);
     }
-  }, [meta, noteCompleted, refreshClones]);
+  }, [meta, noteCompleted]);
 
   // Consulta periódica; más lenta si no pasa nada y en pausa si la pestaña no se ve.
   useEffect(() => {
@@ -120,7 +112,7 @@ export function JobsDock({
     const tick = async () => {
       if (document.visibilityState === "visible") await refresh();
       if (stopped) return;
-      timer = setTimeout(tick, openRef.current ? POLL_OPEN_MS : activeRef.current + clonesActiveRef.current > 0 ? POLL_ACTIVE_MS : POLL_IDLE_MS);
+      timer = setTimeout(tick, openRef.current ? POLL_OPEN_MS : activeRef.current > 0 ? POLL_ACTIVE_MS : POLL_IDLE_MS);
     };
     wakeRef.current = () => { clearTimeout(timer); void tick(); };
     timer = setTimeout(tick, 0);
@@ -133,13 +125,8 @@ export function JobsDock({
   }, [open]);
 
   useEffect(() => {
-    const show = (e: Event) => {
-      const pedida = (e as CustomEvent<JobsDockSeccion | undefined>).detail;
-      if (pedida === "meta" && meta) setSeccion("meta");
-      if (pedida === "clonaciones" && conClonaciones) setSeccion("clonaciones");
-      setOpen(true);
-    };
-    const changed = () => { wakeRef.current(); setVersionCola(v => v + 1); };
+    const show = () => { setTab("active"); setOpen(true); };
+    const changed = () => { wakeRef.current(); refreshClones(); };
     const esc = (e: KeyboardEvent) => { if (e.key === "Escape") setOpen(false); };
     const load = () => { try { setSeenAt(localStorage.getItem(SEEN_KEY)); } catch { /* sin almacenamiento */ } };
     window.addEventListener(JOBS_DOCK_EVENTS.OPEN, show);
@@ -152,18 +139,13 @@ export function JobsDock({
       window.removeEventListener(JOBS_DOCK_EVENTS.CHANGED, changed);
       window.removeEventListener("keydown", esc);
     };
-  }, [meta, conClonaciones]);
+  }, [refreshClones]);
 
   function toggle() {
     if (!open) {
       // Al abrir: la pestaña útil (errores nuevos antes que nada) y errores vistos.
       const nowIso = new Date().toISOString();
       setTab(hasNewErrors ? "failed" : "active");
-      // Abre donde está lo que pide atención: errores de Meta, si no lo que esté
-      // en marcha (si solo hay clonaciones, en Clonaciones).
-      if (hasNewErrors) setSeccion("meta");
-      else if (clonaciones && clonesActive > 0 && summary.active === 0) setSeccion("clonaciones");
-      else if (meta && summary.active > 0) setSeccion("meta");
       setSeenAt(nowIso);
       try { localStorage.setItem(SEEN_KEY, nowIso); } catch { /* sin almacenamiento */ }
     }
@@ -172,11 +154,12 @@ export function JobsDock({
 
   async function manualRefresh() {
     setRefreshing(true);
-    setVersionCola(v => v + 1);
+    refreshClones();
     await refresh();
     setRefreshing(false);
   }
 
+  const clonesActive = (clonesList ?? []).filter(esViva).length;
   const totalActive = summary.active + clonesActive;
   const hasNewErrors = summary.failed > 0 && !!summary.lastFailedAt && (!seenAt || summary.lastFailedAt > seenAt);
 
@@ -185,12 +168,27 @@ export function JobsDock({
 
   const recent = (j: Job) => nowTs - new Date(j.updatedAt).getTime() < DAY_MS;
   const list = jobs ?? [];
-  const running = list.filter(j => j.status === "processing").length;
-  const queued = list.filter(j => j.status === "pending").length;
-  const doneToday = list.filter(j => j.status === "completed" && recent(j)).length;
-  const failedToday = list.filter(j => isFailed(j) && recent(j)).length;
+  const cl = clonesList ?? [];
+  const now = Math.max(nowTs, clones.ahora);
+  const clRecent = (s: string | null) => now - (fechaMotor(s)?.getTime() ?? 0) < DAY_MS;
+  const running = list.filter(j => j.status === "processing").length + cl.filter(t => t.estado === "en curso").length;
+  const queued = list.filter(j => j.status === "pending").length + cl.filter(t => t.estado === "en cola").length;
+  const doneToday = list.filter(j => j.status === "completed" && recent(j)).length
+    + cl.filter(t => t.estado === "terminado" && clRecent(t.terminado)).length;
+  const failedToday = list.filter(j => isFailed(j) && recent(j)).length
+    + cl.filter(t => t.estado === "error" && clRecent(t.terminado ?? t.creado)).length;
 
   const tabs = splitByTab(groupJobs(list), nowTs);
+  const clTabs = clonacionesPorPestana(cl, now);
+  const metaCounts = tabCounts(tabs);
+  const counts = { active: metaCounts.active + clTabs.active.length, failed: metaCounts.failed + clTabs.failed.length };
+  const extra = clonaciones
+    ? filasClonacion(clTabs[tab], {
+        detalles: clones.detalles, now: now, compact: true,
+        puedeEscribir: clonaciones.puedeEscribir, onAbrir: clones.pedirDetalle, onCambio: refreshClones,
+      })
+    : [];
+  const loadingMeta = meta && !jobs && !error;
 
   return (
     <>
@@ -215,38 +213,6 @@ export function JobsDock({
             </div>
           </header>
 
-          {meta && clonaciones && (
-            <div className="flex gap-1 border-b px-3 py-1.5" role="tablist" aria-label="Tipo de trabajo">
-              {([["meta", "Meta"], ["clonaciones", "Clonaciones"]] as const).map(([k, label]) => (
-                <button
-                  key={k}
-                  type="button"
-                  role="tab"
-                  aria-selected={seccion === k}
-                  onClick={() => setSeccion(k)}
-                  className={`rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
-                    seccion === k ? "bg-muted text-foreground" : "text-muted-foreground hover:text-foreground"
-                  }`}
-                >
-                  {label}
-                  {k === "meta" && summary.active > 0 && ` (${summary.active})`}
-                  {k === "clonaciones" && clonesActive > 0 && ` (${clonesActive})`}
-                </button>
-              ))}
-            </div>
-          )}
-
-          {seccion === "clonaciones" && clonaciones ? (
-            <>
-              <div className="flex items-center justify-end border-b px-3 py-1.5">
-                <Link href="/cloner/historial" className="text-xs text-primary hover:underline">Ver historial</Link>
-              </div>
-              <div className="flex-1 overflow-y-auto bg-muted/20 p-2">
-                <Cola version={versionCola} puedeEscribir={clonaciones.puedeEscribir} />
-              </div>
-            </>
-          ) : (
-          <>
           {/* Resumen rápido */}
           <div className="grid grid-cols-4 divide-x border-b text-center">
             <Stat label="En curso" value={running} className="text-info" />
@@ -256,21 +222,21 @@ export function JobsDock({
           </div>
 
           <div className="flex items-center justify-between gap-2 border-b px-3 py-1.5">
-            <JobTabs tab={tab} onChange={setTab} counts={tabCounts(tabs)} withHistory={false} />
+            <JobTabs tab={tab} onChange={setTab} counts={counts} withHistory={false} />
             <Link href="/meta/jobs" className="text-xs text-primary hover:underline">Ver historial</Link>
           </div>
 
           <div className="flex-1 space-y-2 overflow-y-auto bg-muted/20 p-2">
             {error && <p className="px-2 py-1 text-xs text-destructive">No se pudo actualizar. Se reintenta solo.</p>}
-            {!jobs && !error && (
+            {loadingMeta && (
               <p className="flex items-center justify-center gap-2 py-8 text-xs text-muted-foreground">
                 <Loader2 className="h-3.5 w-3.5 animate-spin" /> Cargando…
               </p>
             )}
-            {jobs && <JobList groups={tabs[tab].slice(0, 30)} tab={tab} now={nowTs} onChanged={refresh} compact />}
+            {!loadingMeta && (
+              <JobList groups={tabs[tab].slice(0, 30)} tab={tab} now={now} onChanged={refresh} compact extra={extra} />
+            )}
           </div>
-          </>
-          )}
         </section>
       )}
 

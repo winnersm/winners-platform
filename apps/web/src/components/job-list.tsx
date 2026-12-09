@@ -43,7 +43,7 @@ const STATUS_ICONS: Record<string, React.ReactNode> = {
   cancelled: <Ban className="h-4 w-4 text-muted-foreground" />,
 };
 
-const TONE: Record<JobTone, string> = {
+export const TONE: Record<JobTone, string> = {
   info: "bg-info-soft text-info",
   muted: "bg-muted text-muted-foreground",
   danger: "bg-danger-soft text-danger",
@@ -61,9 +61,10 @@ const KIND: Record<JobKind, { label: string; icon: typeof Layers }> = {
   other: { label: "Trabajo", icon: Briefcase },
 };
 
-function fmtDate(iso: string): string {
+// Siempre en hora de Colombia, esté donde esté quien mira.
+export function fmtDate(iso: string): string {
   return new Date(iso).toLocaleString("es-CO", {
-    month: "short", day: "numeric", hour: "2-digit", minute: "2-digit",
+    timeZone: "America/Bogota", month: "short", day: "numeric", hour: "2-digit", minute: "2-digit",
   });
 }
 
@@ -155,7 +156,7 @@ function JobDetail({ job, onChanged }: { job: Job; onChanged: () => void }) {
           {logs.map((l, i) => (
             <div key={i} className="flex gap-3">
               <span className="text-muted-foreground shrink-0 tabular-nums">
-                {new Date(l.ts).toLocaleTimeString("es-CO", { hour: "2-digit", minute: "2-digit", second: "2-digit" })}
+                {new Date(l.ts).toLocaleTimeString("es-CO", { timeZone: "America/Bogota", hour: "2-digit", minute: "2-digit", second: "2-digit" })}
               </span>
               <span className={l.msg.startsWith("ERROR") ? "text-danger" : l.msg.startsWith("PAUSA") ? "text-warning" : "text-foreground"}>{l.msg}</span>
             </div>
@@ -192,9 +193,9 @@ function ChildRow({ job, onChanged }: { job: Job; onChanged: () => void }) {
 
 // ─── Fila ─────────────────────────────────────────────────────────────────────
 
-const COLUMNS = "lg:grid-cols-[104px_minmax(0,1fr)_128px_128px_84px_92px_20px]";
+export const COLUMNS = "lg:grid-cols-[104px_minmax(0,1fr)_128px_128px_84px_92px_20px]";
 
-function ProgressBar({ counts, total }: {
+export function ProgressBar({ counts, total }: {
   counts: { completed: number; failed: number; cancelled: number; processing: number }; total: number;
 }) {
   const parts: Array<[number, string]> = [
@@ -343,14 +344,24 @@ export function JobTabs({ tab, onChange, counts, withHistory = true }: {
   );
 }
 
-export function JobList({ groups, tab, now, onChanged, compact = false }: {
-  groups: JobGroup<Job>[]; tab: JobTab; now: number; onChanged: () => void; compact?: boolean;
+/** Una fila ajena a los trabajos de Meta (las clonaciones), que se ordena por fecha con ellos. */
+export interface ExtraRow { key: string; at: number; node: React.ReactNode }
+
+export function JobList({ groups, tab, now, onChanged, compact = false, extra = [] }: {
+  groups: JobGroup<Job>[]; tab: JobTab; now: number; onChanged: () => void; compact?: boolean; extra?: ExtraRow[];
 }) {
-  if (groups.length === 0) {
+  if (groups.length === 0 && extra.length === 0) {
     return <p className="py-10 text-center text-sm text-muted-foreground">{EMPTY[tab]}</p>;
   }
 
-  const rows = groups.map(g => <JobEntry key={g.key} group={g} tab={tab} now={now} onChanged={onChanged} compact={compact} />);
+  const groupAt = (g: JobGroup<Job>) => Math.max(...g.jobs.map(j => new Date(j.createdAt).getTime()));
+  const rows = [
+    ...groups.map(g => ({
+      key: g.key, at: groupAt(g),
+      node: <JobEntry key={g.key} group={g} tab={tab} now={now} onChanged={onChanged} compact={compact} />,
+    })),
+    ...extra,
+  ].sort((a, b) => b.at - a.at).map(r => r.node);
   if (compact) return <div className="space-y-2">{rows}</div>;
 
   return (

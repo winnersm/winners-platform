@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { openJobsDock } from "@/lib/jobs-dock-events";
+import { notifyJobsChanged, openJobsDock } from "@/lib/jobs-dock-events";
 import { toast } from "sonner";
 import { Search, Play, FlaskConical, Save, AlertTriangle, Loader2 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
@@ -291,11 +291,12 @@ export function ClonerView({ puedeEscribir }: { puedeEscribir: boolean }) {
         videos: editor.videos,
         dry_run: dryRun,
       });
+      notifyJobsChanged();
       toast.success(
         dryRun
           ? "Simulación en cola: no se creará nada en Meta"
           : "Clonación en cola. Puedes preparar la siguiente mientras se hace.",
-        { action: { label: "Ver en Trabajos", onClick: () => openJobsDock("clonaciones") } },
+        { action: { label: "Ver en Trabajos", onClick: openJobsDock } },
       );
     } catch (e) {
       toast.error(e instanceof Error ? e.message : "No se pudo lanzar");
