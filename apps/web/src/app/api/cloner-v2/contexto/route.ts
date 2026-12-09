@@ -6,8 +6,8 @@ import { getActiveOperationId } from "@/lib/operation";
 /**
  * Lo que el clonador v2 necesita saber de los clonados ya hechos:
  *
- * - `recientes`: los últimos clonados desde una campaña, para «Repetir» con un
- *   clic. El motor guarda la petición entera en `CloneJob.input`, así que basta
+ * - `recientes`: los últimos clonados desde una campaña (90 días), para
+ *   «Repetir» con un clic. El motor guarda la petición entera en `CloneJob.input`, así que basta
  *   leerla; las ediciones y los vídeos se dejan fuera porque pesan cientos de KB
  *   y los vídeos pertenecen a la cuenta donde se subieron.
  * - `paginasUsadas`: páginas asignadas en clonados de los últimos 30 días. La
@@ -49,6 +49,7 @@ interface Fila {
   createdAt: Date;
   input: Entrada | null;
   sourceName: string | null;
+  ultimoMes: boolean;
 }
 
 export async function GET() {
@@ -72,12 +73,13 @@ export async function GET() {
   // clonados ya hechos; los lanzados desde la v2 lo traen además en `input.v2`.
   const filas = await prisma.$queryRaw<Fila[]>`
     SELECT j.id, j.status, j."createdAt",
+           (j."createdAt" > now() - interval '30 days') AS "ultimoMes",
            (j.input - 'ediciones' - 'videos' - 'adsets_extra') AS input,
            (SELECT r."sourceName" FROM cloner."CloneRun" r
              WHERE r."jobId" = j.id AND r."sourceName" <> '' LIMIT 1) AS "sourceName"
       FROM cloner."CloneJob" j
      WHERE NOT (j.input ? 'leer_campana')
-       AND j."createdAt" > now() - interval '30 days'
+       AND j."createdAt" > now() - interval '90 days'
      ORDER BY j."createdAt" DESC
      LIMIT 300
   `;
@@ -93,7 +95,7 @@ export async function GET() {
     if (!aliases.every((a) => permitidos.has(a))) continue;
 
     const valido = f.status !== "error" && f.status !== "cancelled";
-    if (valido && !e.dry_run) {
+    if (valido && !e.dry_run && f.ultimoMes) {
       for (const d of destinos) if (d.page_id) paginasUsadas.add(d.page_id);
     }
 
