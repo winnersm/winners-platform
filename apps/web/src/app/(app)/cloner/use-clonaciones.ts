@@ -49,10 +49,15 @@ export function useClonaciones({ activo, atento }: { activo: boolean; atento: bo
     if (!activo) return;
     let vivo = true;
     let reloj: ReturnType<typeof setTimeout>;
+    // Con la pestaña oculta solo se pregunta si había algo en marcha, para
+    // enterarse (y avisar) de cuándo termina.
+    let habiaEnMarcha = false;
     const vuelta = async () => {
-      const nueva = document.visibilityState === "visible" ? await refrescar() : null;
+      const mirar = document.visibilityState === "visible" || habiaEnMarcha;
+      const nueva = mirar ? await refrescar() : null;
       if (!vivo) return;
-      const enMarcha = (nueva ?? []).some(esViva);
+      const enMarcha = nueva ? nueva.some(esViva) : habiaEnMarcha;
+      habiaEnMarcha = enMarcha;
       const ms = atentoRef.current ? (enMarcha ? 3_000 : 30_000) : (enMarcha ? 8_000 : 60_000);
       reloj = setTimeout(vuelta, ms);
     };

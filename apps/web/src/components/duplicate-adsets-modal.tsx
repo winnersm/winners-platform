@@ -30,11 +30,13 @@ export function DuplicateAdsetsModal({ selectedAdsets, accountId, bmId, onClose,
   const [loadingCampaigns, setLoadingCampaigns] = useState(true);
   // Por defecto: la campaña de origen del/los adset(s) seleccionados.
   const [targetCampaignId, setTargetCampaignId] = useState<string>(selectedAdsets[0]?.campaign_id ?? "");
-  const [count, setCount] = useState(1);
+  // Texto libre mientras se escribe; se ajusta al rango solo al salir del campo.
+  const [countText, setCountText] = useState("1");
   const [saving, setSaving] = useState(false);
 
   const MAX_CLONES = 50;
   const maxCount = Math.max(1, Math.floor(MAX_CLONES / Math.max(1, selectedAdsets.length)));
+  const count = Math.max(1, Math.min(maxCount, parseInt(countText) || 1));
   const totalClones = selectedAdsets.length * count;
 
   useEffect(() => {
@@ -139,8 +141,9 @@ export function DuplicateAdsetsModal({ selectedAdsets, accountId, bmId, onClose,
           <div className="space-y-1.5">
             <Label>Cantidad de veces</Label>
             <Input
-              type="number" min={1} max={maxCount} value={count}
-              onChange={e => setCount(Math.max(1, Math.min(maxCount, parseInt(e.target.value) || 1)))}
+              type="number" min={1} max={maxCount} value={countText}
+              onChange={e => setCountText(e.target.value)}
+              onBlur={() => setCountText(String(count))}
               className="w-24"
             />
             <p className="text-xs text-muted-foreground">

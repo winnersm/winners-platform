@@ -7,7 +7,7 @@ import { Briefcase, ExternalLink, Loader2, RefreshCw, X } from "lucide-react";
 import { useClonaciones, esViva } from "@/app/(app)/cloner/use-clonaciones";
 import { fechaMotor } from "@/app/(app)/cloner/progreso-clonacion";
 import { clonacionesPorPestana, filasClonacion } from "@/components/clonacion-entry";
-import { playJobDone } from "@/lib/job-sound";
+import { askJobNotifications, notifyJobDone } from "@/lib/job-sound";
 import { Button } from "@/components/ui/button";
 import { JobList, JobTabs, type Job } from "@/components/job-list";
 import { groupJobs, splitByTab, tabCounts, type JobTab } from "@/lib/job-groups";
@@ -58,20 +58,28 @@ export function JobsDock({
   const clonesList = clones.lista;
   const refreshClones = clones.refrescar;
 
-  // Una clonación recién terminada también suena.
+  // Una clonación recién terminada también avisa.
   useEffect(() => {
     if (!clonesList) return;
     const done = new Set(clonesList.filter(t => t.estado === "terminado").map(t => t.id));
     const prev = clonesDoneRef.current;
     clonesDoneRef.current = done;
-    if (prev && [...done].some(id => !prev.has(id))) playJobDone();
+    const nuevas = prev ? [...done].filter(id => !prev.has(id)).length : 0;
+    if (nuevas > 0) {
+      notifyJobDone({
+        title: nuevas > 1 ? `${nuevas} clonaciones terminadas` : "Clonación terminada",
+        body: "Revisa el resultado en Trabajos.",
+      });
+    }
   }, [clonesList]);
 
-  // Un trabajo de Meta completado desde la última consulta → sonido.
+  // Un trabajo de Meta completado desde la última consulta → aviso.
   const noteCompleted = useCallback((at: string | null) => {
     const prev = lastCompletedRef.current;
     lastCompletedRef.current = at ?? prev ?? "";
-    if (prev !== null && at && at > prev) playJobDone();
+    if (prev !== null && at && at > prev) {
+      notifyJobDone({ title: "Trabajo de Meta completado", body: "Revisa el resultado en Trabajos." });
+    }
   }, []);
 
   const refresh = useCallback(async () => {
@@ -105,12 +113,13 @@ export function JobsDock({
     }
   }, [meta, noteCompleted]);
 
-  // Consulta periódica; más lenta si no pasa nada y en pausa si la pestaña no se ve.
+  // Consulta periódica; más lenta si no pasa nada. Con la pestaña oculta solo se
+  // pregunta si hay algo en marcha, para avisar cuando termine.
   useEffect(() => {
     let timer: ReturnType<typeof setTimeout>;
     let stopped = false;
     const tick = async () => {
-      if (document.visibilityState === "visible") await refresh();
+      if (document.visibilityState === "visible" || activeRef.current > 0) await refresh();
       if (stopped) return;
       timer = setTimeout(tick, openRef.current ? POLL_OPEN_MS : activeRef.current > 0 ? POLL_ACTIVE_MS : POLL_IDLE_MS);
     };
@@ -126,7 +135,7 @@ export function JobsDock({
 
   useEffect(() => {
     const show = () => { setTab("active"); setOpen(true); };
-    const changed = () => { wakeRef.current(); refreshClones(); };
+    const changed = () => { askJobNotifications(); wakeRef.current(); refreshClones(); };
     const esc = (e: KeyboardEvent) => { if (e.key === "Escape") setOpen(false); };
     const load = () => { try { setSeenAt(localStorage.getItem(SEEN_KEY)); } catch { /* sin almacenamiento */ } };
     window.addEventListener(JOBS_DOCK_EVENTS.OPEN, show);
@@ -143,6 +152,7 @@ export function JobsDock({
 
   function toggle() {
     if (!open) {
+      askJobNotifications();
       // Al abrir: la pestaña útil (errores nuevos antes que nada) y errores vistos.
       const nowIso = new Date().toISOString();
       setTab(hasNewErrors ? "failed" : "active");

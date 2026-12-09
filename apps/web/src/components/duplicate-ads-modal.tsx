@@ -33,8 +33,10 @@ export function DuplicateAdsModal({ selectedAds, accountId, bmId, onClose, onSuc
   const [targetAdsetId, setTargetAdsetId] = useState("");
   const [loadingCampaigns, setLoadingCampaigns] = useState(true);
   const [loadingAdsets, setLoadingAdsets] = useState(false);
-  const [count, setCount] = useState(1);
+  // Texto libre mientras se escribe; se ajusta al rango solo al salir del campo.
+  const [countText, setCountText] = useState("1");
   const [saving, setSaving] = useState(false);
+  const count = Math.max(1, Math.min(20, parseInt(countText) || 1));
 
   useEffect(() => {
     async function load() {
@@ -170,8 +172,9 @@ export function DuplicateAdsModal({ selectedAds, accountId, bmId, onClose, onSuc
           <div className="space-y-1.5">
             <Label>Cantidad de veces</Label>
             <Input
-              type="number" min={1} max={20} value={count}
-              onChange={e => setCount(Math.max(1, Math.min(20, parseInt(e.target.value) || 1)))}
+              type="number" min={1} max={20} value={countText}
+              onChange={e => setCountText(e.target.value)}
+              onBlur={() => setCountText(String(count))}
               className="w-24"
             />
           </div>
