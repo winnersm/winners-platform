@@ -1,11 +1,10 @@
 "use client";
 
-import type { CuentaMeta } from "../api";
+import type { CuentaCatalogo } from "./catalogo";
 import type { OpcionesEstructura } from "../adsets";
 
 /** Lo que el clonador v2 recuerda entre visitas, en este navegador. */
 export interface Prefs {
-  alias?: string;
   cuentaOrigen?: string;
   producto?: string;
   geo?: string;
@@ -34,7 +33,7 @@ export function guardarPrefs(cambio: Prefs) {
 export type ModoPagina = "auto" | "manual" | "origen";
 
 export interface Destino {
-  cuenta: CuentaMeta;
+  cuenta: CuentaCatalogo;
   modo: ModoPagina;
   pagina: { id: string; nombre: string } | null;
   /** La página no es del BM de la cuenta: no quedaba ninguna libre en él. */

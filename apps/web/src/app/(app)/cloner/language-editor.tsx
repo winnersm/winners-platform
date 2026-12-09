@@ -129,7 +129,7 @@ export function LanguageEditor({
   /** Con qué token se piden las miniaturas (el del origen). */
   aliasMiniatura: string;
   /** A dónde se suben los vídeos nuevos: una subida por cuenta destino. */
-  destino: { alias: string; cuentas: string[] };
+  destino: { alias: string; cuentas: string[]; aliases?: Record<string, string> };
   textoVacio?: string;
 }) {
   const [indiceIdioma, setIndiceIdioma] = useState(0);
@@ -237,7 +237,7 @@ export function LanguageEditor({
     let limpiado = true;
     let listo = true;
     for (const cuenta of destino.cuentas) {
-      const r = await subirVideo(destino.alias, cuenta, archivo);
+      const r = await subirVideo(destino.aliases?.[cuenta] ?? destino.alias, cuenta, archivo);
       porCuenta[cuenta] = r.video_id;
       if (r.limpiado === false) limpiado = false;
       if (r.estado && r.estado !== "ready") listo = false;

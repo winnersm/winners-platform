@@ -72,7 +72,7 @@ export function AdsetsStep({
   setExtra: (e: AdsetExtra[]) => void;
   estructura: OpcionesEstructura;
   setEstructura: (o: OpcionesEstructura) => void;
-  destino: { alias: string; cuentas: string[] };
+  destino: { alias: string; cuentas: string[]; aliases?: Record<string, string> };
   aliasMiniatura: string;
 }) {
   const esCbo = campana.campana.cbo;
@@ -432,7 +432,7 @@ function AdsetNuevo({
 }: {
   extra: AdsetExtra;
   adsets: AdsetDetalle[];
-  destino: { alias: string; cuentas: string[] };
+  destino: { alias: string; cuentas: string[]; aliases?: Record<string, string> };
   aliasMiniatura: string;
   onChange: (e: AdsetExtra) => void;
   onQuitar: () => void;
@@ -450,7 +450,7 @@ function AdsetNuevo({
       // Una subida por cuenta destino: el mismo id no vale en otra cuenta.
       const videos = { ...extra.videos };
       for (const cuenta of destino.cuentas) {
-        const r = await subirVideo(destino.alias, cuenta, archivo);
+        const r = await subirVideo(destino.aliases?.[cuenta] ?? destino.alias, cuenta, archivo);
         videos[cuenta] = { ...(videos[cuenta] ?? {}), [videoId]: r.video_id };
       }
       onChange({

@@ -13,7 +13,7 @@ export default async function ClonerV2Page() {
     <div>
       <PageHeader
         title="Clonado exprés"
-        description="Elige campaña y destinos y clona: a cada destino se le asigna sola una página libre de la sección Fanpages. Lo demás es opcional. Todo se crea en PAUSED."
+        description="Elige campaña y destinos y clona: cada destino recibe sola una página libre. Cuentas y campañas de todos los BMs salen de la copia guardada; sincroniza cuando necesites lo último de Meta. Todo se crea en PAUSED."
       />
       <ClonerV2View puedeEscribir={puedeEscribir} />
     </div>

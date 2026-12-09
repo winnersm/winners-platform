@@ -2,9 +2,8 @@
 
 import { useMemo, useState } from "react";
 import { toast } from "sonner";
-import type { CuentaMeta } from "../api";
+import type { CuentaCatalogo } from "./catalogo";
 import { estadoPagina, sortearPagina, type Fanpage } from "./fanpages";
-import { cargarCuentas } from "./use-origen";
 import type { Destino } from "./tipos";
 
 /** Páginas ya asignadas a otros destinos de este clonado. */
@@ -21,10 +20,7 @@ export function ocupadasPorOtros(lista: Destino[], cuenta: string): Set<string> 
  * automático recibe al azar una libre; `usadas` son las de clonados de los
  * últimos 30 días, que nacen en PAUSED y el recuento puede no haber visto aún.
  */
-export function useDestinos() {
-  const [alias, setAlias] = useState("");
-  const [otroBm, setOtroBm] = useState(false);
-  const [cuentas, setCuentas] = useState<CuentaMeta[]>([]);
+export function useDestinos(cuentas: CuentaCatalogo[]) {
   const [destinos, setDestinos] = useState<Destino[]>([]);
   const [fanpages, setFanpages] = useState<Fanpage[]>([]);
   const [usadas, setUsadas] = useState<Set<string>>(new Set());
@@ -103,20 +99,11 @@ export function useDestinos() {
     );
   }
 
-  async function elegirToken(a: string, lista?: CuentaMeta[]) {
-    setAlias(a);
-    setDestinos([]);
-    setCuentas(lista ?? (await cargarCuentas(a)));
-  }
-
   /** Pone los destinos de un clonado reciente, con páginas sorteadas de nuevo. */
-  async function repetir(a: string, ids: string[], mismoToken: CuentaMeta[] | null) {
-    setAlias(a);
-    const lc = mismoToken ?? (await cargarCuentas(a));
-    setCuentas(lc);
+  function repetir(ids: string[]) {
     const nuevos: Destino[] = [];
     for (const id of ids) {
-      const cuenta = lc.find((c) => c.id === id);
+      const cuenta = cuentas.find((c) => c.id === id);
       if (cuenta) nuevos.push(sorteada({ cuenta, modo: "auto", pagina: null, otroBm: false, pixel: "" }, nuevos));
     }
     setDestinos(nuevos);
@@ -130,7 +117,6 @@ export function useDestinos() {
       const res = await fetch("/api/fanpages/ads/sync", { method: "POST" });
       const json = (await res.json()) as { jobId?: string; error?: string };
       if (!json.jobId) throw new Error(json.error || "No se pudo lanzar el recuento");
-      toast.info("Contando anuncios por página. Tarda unos minutos…");
       for (let i = 0; i < 180; i++) {
         await new Promise((r) => setTimeout(r, 5000));
         const r = await fetch(`/api/jobs/${json.jobId}`, { cache: "no-store" }).catch(() => null);
@@ -140,7 +126,6 @@ export function useDestinos() {
       }
       const paginas = await cargarFanpages();
       if (paginas.length) sortearTodas(paginas);
-      toast.success("Recuento de anuncios actualizado");
     } catch (e) {
       toast.error(e instanceof Error ? e.message : "No se pudo contar");
     } finally {
@@ -169,9 +154,9 @@ export function useDestinos() {
   const sinPausados = fanpages.length > 0 && fanpages.every((p) => p.pausedAds == null);
 
   return {
-    alias, otroBm, setOtroBm, cuentas, destinos, fanpages, usadas, setUsadas, aviso, contando,
+    cuentas, destinos, fanpages, usadas, setUsadas, aviso, contando,
     sinPagina, libres, ultimoRecuento, sinPausados,
-    cargarFanpages, sortearTodas, anadir, quitar, cambiar, otra, elegir, elegirToken, repetir,
+    cargarFanpages, sortearTodas, anadir, quitar, cambiar, otra, elegir, repetir,
     contarAnuncios, marcarUsadas,
   };
 }

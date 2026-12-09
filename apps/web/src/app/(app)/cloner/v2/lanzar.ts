@@ -14,7 +14,6 @@ import type { Destino } from "./tipos";
 export function cuerpoClonado(
   o: Origen,
   destinos: Destino[],
-  aliasDestino: string,
   nombre: string,
   dryRun: boolean,
 ) {
@@ -24,7 +23,8 @@ export function cuerpoClonado(
     campana: o.campanaId,
     destinos: destinos.map((d) => ({
       cuenta: d.cuenta.id,
-      alias: aliasDestino,
+      // Cada cuenta con el BM por el que se llega a ella.
+      alias: d.cuenta.alias,
       page_id: d.modo === "origen" ? "" : (d.pagina?.id ?? ""),
       page_nombre: d.modo === "origen" ? "" : (d.pagina?.nombre ?? ""),
       pixel_id: d.pixel,

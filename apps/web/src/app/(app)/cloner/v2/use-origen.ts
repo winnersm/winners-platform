@@ -1,116 +1,120 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
-import {
-  cargarCampana, get,
-  type CampanaDetalle, type CampanaResumen, type CuentaMeta, type TokenInfo,
-} from "../api";
+import { cargarCampana, type CampanaDetalle, type CampanaResumen } from "../api";
 import type { AdsetExtra, AjusteAdset, OpcionesEstructura } from "../adsets";
 import { ESTADO_VACIO, type EstadoEditor } from "../language-editor";
+import {
+  guardarDetalle, leerCampanas, leerDetalleGuardado, type CuentaCatalogo,
+} from "./catalogo";
 import { ESTRUCTURA_VACIA, guardarPrefs, type Reciente } from "./tipos";
 
-/** Cuentas activas de un token. Las deshabilitadas no pueden recibir nada. */
-export async function cargarCuentas(alias: string): Promise<CuentaMeta[]> {
-  if (!alias) return [];
-  try {
-    const { cuentas } = await get<{ cuentas: CuentaMeta[] }>("cuentas", { alias });
-    return cuentas.filter((c) => c.activa);
-  } catch (e) {
-    toast.error(e instanceof Error ? e.message : "No se pudieron cargar las cuentas");
-    return [];
-  }
-}
-
 /**
- * Origen del clonado: token, cuenta, campaña y lo que depende de la campaña
- * leída (idiomas, adsets, estructura), que se vacía al cambiar de campaña.
+ * Origen del clonado: cuenta, campaña y lo que depende de la campaña leída
+ * (idiomas, adsets, estructura), que se vacía al cambiar de campaña.
+ *
+ * Cuentas y campañas salen de la copia en la base. El detalle de una campaña
+ * también, si ya se leyó alguna vez; si no, se lee de Meta y se guarda.
  */
-export function useOrigen() {
-  const [tokens, setTokens] = useState<TokenInfo[]>([]);
-  const [tokensCargados, setTokensCargados] = useState(false);
-  const [alias, setAlias] = useState("");
-  const [cuentas, setCuentas] = useState<CuentaMeta[]>([]);
+export function useOrigen(cuentas: CuentaCatalogo[], versionCatalogo: number) {
   const [cuenta, setCuenta] = useState("");
   const [campanas, setCampanas] = useState<CampanaResumen[]>([]);
   const [cargandoCampanas, setCargandoCampanas] = useState(false);
   const [campanaId, setCampanaId] = useState("");
   const [campana, setCampana] = useState<CampanaDetalle | null>(null);
+  /** Cuándo se leyó de Meta el detalle que se está viendo. */
+  const [leidaEn, setLeidaEn] = useState<string | null>(null);
   const [cargandoCampana, setCargandoCampana] = useState(false);
   const [avance, setAvance] = useState("");
+  // Para descartar respuestas de una campaña que ya no es la elegida.
+  const pedida = useRef("");
 
   const [editor, setEditor] = useState<EstadoEditor>(ESTADO_VACIO);
   const [ajustes, setAjustes] = useState<Record<string, AjusteAdset>>({});
   const [extra, setExtra] = useState<AdsetExtra[]>([]);
   const [estructura, setEstructura] = useState<OpcionesEstructura>(ESTRUCTURA_VACIA);
 
-  async function cargarCampanas(a: string, c: string) {
-    setCampanas([]);
-    if (!c) return;
+  const cuentaInfo = cuentas.find((c) => c.id === cuenta) ?? null;
+  /** El BM con el que se lee el origen: el de su cuenta, o el primero. */
+  const alias = cuentaInfo?.alias ?? cuentas[0]?.alias ?? "";
+
+  async function cargarCampanas(c: string) {
+    if (!c) {
+      setCampanas([]);
+      return;
+    }
     setCargandoCampanas(true);
     try {
-      const { campanas: lista } = await get<{ campanas: CampanaResumen[] }>("campanas", {
-        alias: a,
-        cuenta: c,
-      });
-      setCampanas(lista);
+      setCampanas((await leerCampanas(c)).campanas);
     } catch (e) {
-      toast.error(e instanceof Error ? e.message : "No se pudieron cargar las campañas");
+      toast.error(e instanceof Error ? e.message : "No se pudieron leer las campañas");
     } finally {
       setCargandoCampanas(false);
     }
   }
 
-  /** Carga los tokens y elige el último usado. Devuelve el token y sus cuentas. */
-  async function iniciar(prefs: { alias?: string; cuentaOrigen?: string }) {
-    try {
-      const { tokens: lista } = await get<{ tokens: TokenInfo[] }>("tokens");
-      const validos = lista.filter((t) => t.valido);
-      setTokens(validos);
-      setTokensCargados(true);
-      if (!validos.length) return null;
-      const a = validos.some((t) => t.alias === prefs.alias) ? prefs.alias! : validos[0].alias;
-      setAlias(a);
-      const lc = await cargarCuentas(a);
-      setCuentas(lc);
-      if (prefs.cuentaOrigen && lc.some((c) => c.id === prefs.cuentaOrigen)) {
-        setCuenta(prefs.cuentaOrigen);
-        cargarCampanas(a, prefs.cuentaOrigen);
-      }
-      return { alias: a, cuentas: lc };
-    } catch (e) {
-      setTokensCargados(true);
-      toast.error(e instanceof Error ? e.message : "No se pudieron leer los tokens");
-      return null;
-    }
-  }
-
-  /** Cambia de token; devuelve sus cuentas para poder usarlas en destino. */
-  async function elegirToken(a: string): Promise<CuentaMeta[]> {
-    setAlias(a);
-    setCuenta("");
-    setCampanas([]);
-    elegirCampana("", a);
-    guardarPrefs({ alias: a });
-    const lc = await cargarCuentas(a);
-    setCuentas(lc);
-    return lc;
-  }
+  // Tras una sincronización, la lista de campañas guardada cambia.
+  useEffect(() => {
+    if (!cuenta || !versionCatalogo) return;
+    leerCampanas(cuenta)
+      .then((r) => setCampanas(r.campanas))
+      .catch(() => {
+        // Se queda la lista de antes.
+      });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [versionCatalogo]);
 
   function elegirCuenta(c: string) {
     setCuenta(c);
-    elegirCampana("", alias);
     guardarPrefs({ cuentaOrigen: c });
-    cargarCampanas(alias, c);
+    elegirCampana("");
+    cargarCampanas(c);
+  }
+
+  function aplicarBase(d: CampanaDetalle, base?: Reciente) {
+    if (base) {
+      const nuevos: Record<string, AjusteAdset> = {};
+      for (const a of d.adsets) {
+        const copias = base.copias_por_adset[a.id];
+        const nombre = base.nombres_por_adset[a.id];
+        const presupuesto = base.presupuestos_por_adset[a.id];
+        if (copias != null || nombre || presupuesto) {
+          nuevos[a.id] = { copias: copias ?? 1, nombre: nombre ?? "", presupuesto: presupuesto ?? "" };
+        }
+      }
+      setAjustes(nuevos);
+      setEstructura({
+        unAdPorAdset: base.un_ad_por_adset,
+        forzarAbo: base.forzar_abo,
+        presupuestoAbo: base.presupuesto_abo,
+        presupuestoCampana: base.presupuesto_campana || (d.campana.cbo ? String(d.campana.presupuesto) : ""),
+      });
+    } else if (d.campana.cbo) {
+      // En CBO el presupuesto vive en la campaña, no en los adsets.
+      setEstructura({ ...ESTRUCTURA_VACIA, presupuestoCampana: String(d.campana.presupuesto) });
+    }
+  }
+
+  /** Lee el detalle en Meta y lo guarda en la base para la próxima vez. */
+  async function leerDeMeta(id: string, conAlias: string): Promise<CampanaDetalle> {
+    setAvance("");
+    const d = await cargarCampana(conAlias, id, (l) => pedida.current === id && setAvance(l));
+    guardarDetalle(id, d).catch(() => {
+      // Si no se guarda, la próxima vez se vuelve a leer: no es grave.
+    });
+    return d;
   }
 
   /**
-   * Elige y lee una campaña. Con `base` (al repetir un clonado), aplica lo que
-   * se eligió aquella vez a los adsets que sigan existiendo.
+   * Elige una campaña. Con `base` (al repetir un clonado), aplica lo que se
+   * eligió aquella vez a los adsets que sigan existiendo.
    */
-  function elegirCampana(id: string, conAlias = alias, base?: Reciente) {
+  async function elegirCampana(id: string, base?: Reciente, conAlias = alias) {
+    pedida.current = id;
     setCampanaId(id);
     setCampana(null);
+    setLeidaEn(null);
     setEditor(ESTADO_VACIO);
     setAjustes({});
     setExtra([]);
@@ -118,59 +122,70 @@ export function useOrigen() {
     if (!id) return;
 
     setCargandoCampana(true);
-    setAvance("");
-    cargarCampana(conAlias, id, setAvance)
-      .then((d) => {
-        setCampana(d);
-        if (base) {
-          const nuevos: Record<string, AjusteAdset> = {};
-          for (const a of d.adsets) {
-            const copias = base.copias_por_adset[a.id];
-            const nombre = base.nombres_por_adset[a.id];
-            const presupuesto = base.presupuestos_por_adset[a.id];
-            if (copias != null || nombre || presupuesto) {
-              nuevos[a.id] = { copias: copias ?? 1, nombre: nombre ?? "", presupuesto: presupuesto ?? "" };
-            }
-          }
-          setAjustes(nuevos);
-          setEstructura({
-            unAdPorAdset: base.un_ad_por_adset,
-            forzarAbo: base.forzar_abo,
-            presupuestoAbo: base.presupuesto_abo,
-            presupuestoCampana:
-              base.presupuesto_campana || (d.campana.cbo ? String(d.campana.presupuesto) : ""),
-          });
-        } else if (d.campana.cbo) {
-          // En CBO el presupuesto vive en la campaña, no en los adsets.
-          setEstructura({ ...ESTRUCTURA_VACIA, presupuestoCampana: String(d.campana.presupuesto) });
-        }
-      })
-      .catch((e) => toast.error(e instanceof Error ? e.message : "No se pudo leer la campaña"))
-      .finally(() => setCargandoCampana(false));
+    try {
+      let { detalle, sincronizado } = await leerDetalleGuardado(id).catch(() => ({
+        detalle: null,
+        sincronizado: null,
+      }));
+      if (!detalle) {
+        detalle = await leerDeMeta(id, conAlias);
+        sincronizado = new Date().toISOString();
+      }
+      if (pedida.current !== id) return;
+      setCampana(detalle);
+      setLeidaEn(sincronizado);
+      aplicarBase(detalle, base);
+    } catch (e) {
+      if (pedida.current === id) toast.error(e instanceof Error ? e.message : "No se pudo leer la campaña");
+    } finally {
+      if (pedida.current === id) setCargandoCampana(false);
+    }
   }
 
-  /** Carga el origen de un clonado reciente. Devuelve las cuentas de su token. */
-  async function repetir(r: Reciente): Promise<CuentaMeta[]> {
-    setAlias(r.alias_origen);
-    guardarPrefs({ alias: r.alias_origen });
-    const lc = await cargarCuentas(r.alias_origen);
-    setCuentas(lc);
-    if (r.cuenta_origen && lc.some((c) => c.id === r.cuenta_origen)) {
-      setCuenta(r.cuenta_origen);
-      cargarCampanas(r.alias_origen, r.cuenta_origen);
-    } else {
-      setCuenta("");
-      setCampanas([]);
+  /**
+   * Vuelve a leer de Meta la campaña elegida. Lo ya elegido en idiomas y
+   * adsets se conserva: los ids no cambian al releer.
+   */
+  async function actualizarCampana() {
+    const id = campanaId;
+    if (!id) return;
+    setCargandoCampana(true);
+    try {
+      const d = await leerDeMeta(id, alias);
+      if (pedida.current !== id) return;
+      setCampana(d);
+      setLeidaEn(new Date().toISOString());
+      toast.success("Campaña actualizada desde Meta");
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : "No se pudo leer la campaña");
+    } finally {
+      if (pedida.current === id) setCargandoCampana(false);
     }
-    elegirCampana(r.campana, r.alias_origen, r);
-    return lc;
+  }
+
+  /** Carga el origen de un clonado reciente. */
+  function repetir(r: Reciente) {
+    const c = cuentas.find((x) => x.id === r.cuenta_origen);
+    if (c) {
+      setCuenta(c.id);
+      cargarCampanas(c.id);
+    }
+    elegirCampana(r.campana, r, c?.alias ?? r.alias_origen);
+  }
+
+  /** La cuenta recordada, cuando llega el catálogo. */
+  function recordar(c: string) {
+    if (!cuenta && c && cuentas.some((x) => x.id === c)) {
+      setCuenta(c);
+      cargarCampanas(c);
+    }
   }
 
   return {
-    tokens, tokensCargados, alias, cuentas, cuenta, campanas, cargandoCampanas,
-    campanaId, campana, cargandoCampana, avance,
+    alias, cuenta, cuentaInfo, campanas, cargandoCampanas, campanaId, campana, leidaEn,
+    cargandoCampana, avance,
     editor, setEditor, ajustes, setAjustes, extra, setExtra, estructura, setEstructura,
-    iniciar, elegirToken, elegirCuenta, elegirCampana, repetir,
+    elegirCuenta, elegirCampana, actualizarCampana, repetir, recordar,
   };
 }
 
