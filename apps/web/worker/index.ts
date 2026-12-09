@@ -288,13 +288,13 @@ async function runJob(bullJob: BullJob, jobId: string, logs: LogEntry[], token?:
 
       case "SYNC_ACTIVE_ADS": {
         const { operationId: adsOp } = bullJob.data as { operationId?: string };
-        await cb(5, "Recorriendo cuentas y contando ads activos...");
+        await cb(5, "Recorriendo cuentas y contando ads activos y pausados...");
         const res = await syncActiveAds(adsOp, async (done, total) => {
           await cb(Math.min(99, Math.round((done / total) * 100)), `Cuentas ${done}/${total}`);
         });
         await prisma.metaJob.update({
           where: { id: jobId },
-          data: { status: "completed", progress: 100, output: { accounts: res.accounts, totalActive: res.totalActive }, logs },
+          data: { status: "completed", progress: 100, output: { accounts: res.accounts, totalActive: res.totalActive, totalPaused: res.totalPaused }, logs },
         });
         break;
       }

@@ -152,7 +152,7 @@ function resultOf(kind: JobKind, jobs: JobLike[]): string {
   }
   if (kind === "sync") {
     const o = jobs[0]?.output;
-    return o ? `${numberOf(o.totalActive)} ads activos en ${plural(numberOf(o.accounts), "cuenta", "cuentas")}` : "";
+    return o ? `${numberOf(o.totalActive)} ads activos${o.totalPaused != null ? ` y ${numberOf(o.totalPaused)} pausados` : ""} en ${plural(numberOf(o.accounts), "cuenta", "cuentas")}` : "";
   }
   if (kind === "pbia") {
     const o = jobs[0]?.output;

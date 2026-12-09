@@ -100,6 +100,7 @@ const NAV_GROUPS: { label: string; module: Module; items: NavItem[] }[] = [
     module: "CLONER",
     items: [
       { scope: "clonar", href: "/cloner", label: "Clonar", icon: CopyPlus, module: "CLONER" },
+      { scope: "clonar", href: "/cloner/v2", label: "Clonado exprés", icon: Zap, module: "CLONER" },
       { scope: "plantillas", href: "/cloner/plantillas", label: "Plantillas", icon: LayoutTemplate, module: "CLONER" },
       { scope: "tokens", href: "/cloner/tokens", label: "Tokens", icon: KeyRound, module: "CLONER" },
       { scope: "historial", href: "/cloner/historial", label: "Historial", icon: History, module: "CLONER" },

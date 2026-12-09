@@ -26,6 +26,7 @@ export async function GET() {
     isPublished: p.isPublished,
     verificationStatus: p.verificationStatus,
     activeAds: p.activeAds,
+    pausedAds: p.pausedAds,
     adsSyncedAt: p.adsSyncedAt,
     bm: p.bmId ? { id: p.bmId, name: p.bmName ?? p.bmId } : null,
   }));

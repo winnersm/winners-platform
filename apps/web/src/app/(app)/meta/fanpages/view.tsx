@@ -30,6 +30,7 @@ interface FanPage {
   isPublished: boolean | null;
   verificationStatus: string | null;
   activeAds: number | null;
+  pausedAds: number | null;
   adsSyncedAt: string | null;
   bm: { id: string; name: string } | null;
 }
@@ -469,6 +470,11 @@ export default function FanpagesView() {
                   {p.activeAds == null
                     ? <span className="text-[11px] text-muted-foreground/50">—</span>
                     : <span className={`text-xs tabular-nums font-medium ${p.activeAds > 0 ? "text-green-700" : "text-muted-foreground/60"}`}>{p.activeAds}</span>}
+                  {p.pausedAds ? (
+                    <span className="block text-[10px] tabular-nums text-amber-600" title="Anuncios pausados (por el anuncio, su adset o su campaña)">
+                      +{p.pausedAds} pausados
+                    </span>
+                  ) : null}
                 </TableCell>
                 <TableCell className="py-2"><span className="text-[11px] text-muted-foreground">{p.category ?? "—"}</span></TableCell>
                 <TableCell className="py-2">

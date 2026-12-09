@@ -250,13 +250,18 @@ export async function syncPBIA(pageIds: string[], operationId?: string): Promise
   return out;
 }
 
-// ── Ads activos por página ───────────────────────────────────────────────────
-// Recorre TODAS las ad accounts de los BMs, cuenta los ads ACTIVE por page_id y
-// persiste el conteo en cada Fanpage.
+// ── Ads activos y pausados por página ───────────────────────────────────────
+// Recorre TODAS las ad accounts de los BMs, cuenta por page_id los ads ACTIVE y
+// los pausados (los suyos, o por campaña o adset pausados) y persiste ambos
+// conteos en cada Fanpage. Es la misma llamada por cuenta: solo cambia el
+// filtro y se pide `effective_status` para separarlos.
+/** Pausado por el anuncio o por su campaña o adset: la página sigue «ocupada». */
+const PAUSED_STATUSES = ["PAUSED", "CAMPAIGN_PAUSED", "ADSET_PAUSED"];
+
 export async function syncActiveAds(
   operationId?: string,
   onProgress?: (done: number, total: number) => Promise<void>
-): Promise<{ accounts: number; totalActive: number }> {
+): Promise<{ accounts: number; totalActive: number; totalPaused: number }> {
   const bms = await getBmTokens(operationId);
 
   // 1) listar las cuentas de cada BM (sin repetir), con el token que las ve
@@ -282,25 +287,34 @@ export async function syncActiveAds(
   // Sin ninguna cuenta legible no se cuenta nada (no dejar todo a 0).
   if (accounts.length === 0 && failed.length > 0) throw new Error(`Sin acceso a las cuentas. ${failed.join(" · ")}`);
 
-  // 2) por cuenta, contar ads ACTIVE por page_id
+  // 2) por cuenta, contar ads ACTIVE y pausados por page_id
   const counts: Record<string, number> = {};
+  const paused: Record<string, number> = {};
   let totalActive = 0;
-  const filtering = encodeURIComponent(JSON.stringify([{ field: "effective_status", operator: "IN", value: ["ACTIVE"] }]));
+  let totalPaused = 0;
+  const filtering = encodeURIComponent(JSON.stringify([
+    { field: "effective_status", operator: "IN", value: ["ACTIVE", ...PAUSED_STATUSES] },
+  ]));
   for (let i = 0; i < accounts.length; i++) {
     let url: string | null =
-      `${API}/${accounts[i].id}/ads?fields=creative{object_story_spec{page_id},effective_object_story_id}&filtering=${filtering}&limit=500&access_token=${accounts[i].token}`;
+      `${API}/${accounts[i].id}/ads?fields=effective_status,creative{object_story_spec{page_id},effective_object_story_id}&filtering=${filtering}&limit=500&access_token=${accounts[i].token}`;
     let pg = 0;
     while (url && pg < 20) {
       const r = await metaFetch(url);
       const j = await r.json() as {
-        data?: Array<{ creative?: { object_story_spec?: { page_id?: string }; effective_object_story_id?: string } }>;
+        data?: Array<{
+          effective_status?: string;
+          creative?: { object_story_spec?: { page_id?: string }; effective_object_story_id?: string };
+        }>;
         paging?: { next?: string }; error?: { message?: string };
       };
       if (j.error) break; // cuenta sin permiso de lectura de ads → saltar
       for (const ad of j.data ?? []) {
         const cr = ad.creative ?? {};
         const pid = cr.object_story_spec?.page_id ?? (cr.effective_object_story_id?.split("_")[0]) ?? null;
-        if (pid) { counts[pid] = (counts[pid] ?? 0) + 1; totalActive++; }
+        if (!pid) continue;
+        if (ad.effective_status === "ACTIVE") { counts[pid] = (counts[pid] ?? 0) + 1; totalActive++; }
+        else { paused[pid] = (paused[pid] ?? 0) + 1; totalPaused++; }
       }
       url = j.paging?.next ?? null;
       pg++;
@@ -314,9 +328,9 @@ export async function syncActiveAds(
   for (const f of all) {
     await prisma.fanpage.updateMany({
       where: { pageId: f.pageId },
-      data: { activeAds: counts[f.pageId] ?? 0, adsSyncedAt: now },
+      data: { activeAds: counts[f.pageId] ?? 0, pausedAds: paused[f.pageId] ?? 0, adsSyncedAt: now },
     });
   }
 
-  return { accounts: accounts.length, totalActive };
+  return { accounts: accounts.length, totalActive, totalPaused };
 }

@@ -294,6 +294,8 @@ model Fanpage {
   isPublished        Boolean?
   verificationStatus String?
   activeAds          Int?
+  /// Anuncios pausados (PAUSED, CAMPAIGN_PAUSED, ADSET_PAUSED); null = sin contar
+  pausedAds          Int?
   adsSyncedAt        DateTime?
   operationId        String?
   lastSynced         DateTime  @default(now())
