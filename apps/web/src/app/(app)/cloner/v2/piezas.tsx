@@ -2,6 +2,7 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ChevronRight, Search } from "lucide-react";
+import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
 import {
   Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle,
@@ -219,8 +220,9 @@ export function Plegable({
 }
 
 /**
- * Elegir a mano la página de un destino, buscando por nombre o ID. Solo
- * aparecen las libres: las que tienen anuncios, activos o pausados, no.
+ * Elegir a mano la página de un destino, buscando por nombre o ID. Aparecen
+ * todas, con sus anuncios activos y pausados: primero las libres y después el
+ * resto, con el motivo por el que no lo están. Se puede elegir cualquiera.
  */
 export function SelectorFanpage({
   abierto,
@@ -244,60 +246,91 @@ export function SelectorFanpage({
   const lista = useMemo(() => {
     return paginas
       .filter((p) => coincide(p, texto))
-      .filter((p) => estadoPagina(p, usadas, ocupadasAqui).libre)
-      .sort((a, b) => a.name.localeCompare(b.name, "es", { numeric: true }))
-      .slice(0, 200);
+      .map((p) => ({ p, estado: estadoPagina(p, usadas, ocupadasAqui) }))
+      .sort(
+        (a, b) =>
+          Number(b.estado.libre) - Number(a.estado.libre) ||
+          a.p.name.localeCompare(b.p.name, "es", { numeric: true }),
+      );
   }, [paginas, texto, usadas, ocupadasAqui]);
+  const libres = lista.filter((x) => x.estado.libre).length;
 
   return (
     <Dialog open={abierto} onOpenChange={(o) => !o && onCerrar()}>
-      <DialogContent className="sm:max-w-2xl">
+      <DialogContent className="sm:max-w-3xl">
         <DialogHeader>
           <DialogTitle>Página para {cuenta}</DialogTitle>
           <DialogDescription>
-            Páginas libres de la sección Fanpages: sin anuncios activos ni pausados. Busca por
-            nombre o por ID.
+            Todas las páginas de la sección Fanpages, con sus anuncios activos y pausados. Primero
+            las libres. Busca por nombre o por ID.
           </DialogDescription>
         </DialogHeader>
 
-        <div className="flex flex-wrap items-center gap-3">
-          <div className="relative min-w-0 flex-1">
-            <Search className="pointer-events-none absolute top-1/2 left-2.5 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
-            <Input
-              autoFocus
-              value={texto}
-              onChange={(e) => setTexto(e.target.value)}
-              placeholder="Nombre o ID de la página"
-              className="pl-8"
-            />
-          </div>
+        <div className="relative">
+          <Search className="pointer-events-none absolute top-1/2 left-2.5 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
+          <Input
+            autoFocus
+            value={texto}
+            onChange={(e) => setTexto(e.target.value)}
+            placeholder="Nombre o ID de la página"
+            className="pl-8"
+          />
         </div>
 
-        <div className="max-h-[55vh] space-y-1 overflow-y-auto">
-          {!lista.length && (
-            <p className="p-2 text-sm text-muted-foreground">
-              Ninguna página libre coincide.
-            </p>
-          )}
-          {lista.map((p) => (
+        <div className="flex items-center gap-2 px-2 text-[11px] font-medium tracking-wide text-muted-foreground uppercase">
+          <span className="min-w-0 flex-1">
+            {lista.length} página(s) · {libres} libre(s)
+          </span>
+          <span className="w-14 text-right">Activos</span>
+          <span className="w-16 text-right">Pausados</span>
+          <span className="w-40 text-right">Estado</span>
+        </div>
+
+        <div className="-mt-2 max-h-[55vh] space-y-0.5 overflow-y-auto">
+          {!lista.length && <p className="p-2 text-sm text-muted-foreground">Ninguna página coincide.</p>}
+          {lista.map(({ p, estado }) => (
             <button
               key={p.id}
               type="button"
               onClick={() => onElegir(p)}
-              className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-sm hover:bg-accent"
+              className={`flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-sm hover:bg-accent ${
+                estado.libre ? "" : "opacity-75"
+              }`}
             >
-              <span className="min-w-0 flex-1 truncate">
-                {p.name} <span className="font-mono text-xs text-muted-foreground">- {p.id}</span>
-              </span>
-              {p.bm && (
-                <span className="hidden max-w-40 shrink-0 truncate text-xs text-muted-foreground sm:inline">
-                  {p.bm.name}
+              <span className="min-w-0 flex-1">
+                <span className="block truncate">
+                  {p.name} <span className="font-mono text-xs text-muted-foreground">- {p.id}</span>
                 </span>
-              )}
+                {p.bm && <span className="block truncate text-[11px] text-muted-foreground">{p.bm.name}</span>}
+              </span>
+              <Cuenta valor={p.activeAds} color="text-green-600" />
+              <Cuenta valor={p.pausedAds} color="text-amber-600" ancho="w-16" />
+              <span className="w-40 shrink-0 text-right">
+                {estado.libre ? (
+                  <Badge variant="secondary" className="text-[10px]">libre</Badge>
+                ) : (
+                  <Badge variant="outline" className="max-w-full truncate text-[10px] text-amber-700">
+                    {estado.motivo}
+                  </Badge>
+                )}
+              </span>
             </button>
           ))}
         </div>
       </DialogContent>
     </Dialog>
+  );
+}
+
+/** Un recuento de anuncios: «—» si no se ha contado. */
+function Cuenta({ valor, color, ancho = "w-14" }: { valor: number | null; color: string; ancho?: string }) {
+  return (
+    <span className={`${ancho} shrink-0 text-right text-xs tabular-nums`}>
+      {valor == null ? (
+        <span className="text-muted-foreground/50" title="Sin contar">—</span>
+      ) : (
+        <span className={valor > 0 ? `font-medium ${color}` : "text-muted-foreground/60"}>{valor}</span>
+      )}
+    </span>
   );
 }
