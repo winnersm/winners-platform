@@ -155,8 +155,9 @@ export function PasoDestinos({ d }: { d: Destinos }) {
       hecho={d.destinos.length > 0 && !d.sinPagina.length}
       extra={
         d.destinos.length > 1 && !d.aviso ? (
-          <Button size="xs" variant="ghost" onClick={() => d.sortearTodas()}>
-            <Dices className="h-3 w-3" /> Sortear páginas
+          <Button size="sm" variant="outline" onClick={() => d.sortearTodas()} className="group">
+            <Dices className="h-3.5 w-3.5 transition-transform duration-300 group-active:rotate-180" />
+            Sortear todas
           </Button>
         ) : null
       }
@@ -247,7 +248,7 @@ function FilaDestino({
   const pixeles = x.cuenta.pixeles ?? [];
 
   return (
-    <li className="grid items-center gap-x-3 gap-y-2 p-3 text-sm animate-in fade-in-0 slide-in-from-top-1 md:grid-cols-[minmax(0,13rem)_minmax(0,1fr)_minmax(0,11rem)_auto]">
+    <li className="grid items-center gap-x-3 gap-y-2 p-3 text-sm animate-in fade-in-0 slide-in-from-top-1 md:grid-cols-[minmax(0,12rem)_minmax(0,1fr)_minmax(0,10rem)_auto]">
       <div className="min-w-0">
         <p className="truncate font-medium">{x.cuenta.nombre}</p>
         <p className="truncate text-xs text-muted-foreground">{x.cuenta.bm}</p>
@@ -258,16 +259,15 @@ function FilaDestino({
           {x.modo === "origen" ? (
             <span className="text-muted-foreground">Página del origen</span>
           ) : x.pagina ? (
-            <button
-              type="button"
-              onClick={onElegir}
-              className="flex max-w-full items-center gap-1.5 rounded-md px-1.5 py-0.5 text-left hover:bg-accent"
-              title="Cambiar la página"
-            >
+            <div className="flex max-w-full min-w-0 items-center gap-1.5">
               <span className="truncate">
                 {x.pagina.nombre} <span className="font-mono text-xs text-muted-foreground">- {x.pagina.id}</span>
               </span>
-              {x.modo === "auto" && <Badge variant="secondary" className="shrink-0 text-[10px]">al azar</Badge>}
+              {x.modo === "auto" && (
+                <span className="shrink-0 text-[11px] text-muted-foreground" title="Asignada al azar entre las libres">
+                  (sorteada)
+                </span>
+              )}
               {x.otroBm && (
                 <Badge
                   variant="outline"
@@ -277,7 +277,7 @@ function FilaDestino({
                   otro BM
                 </Badge>
               )}
-            </button>
+            </div>
           ) : (
             <span className="flex items-center gap-1 text-amber-700">
               <AlertTriangle className="h-3.5 w-3.5" /> Sin página libre
@@ -286,11 +286,19 @@ function FilaDestino({
         </div>
         {conFanpages && (
           <>
-            <Button size="icon-xs" variant="ghost" onClick={onOtra} title="Otra página libre al azar">
-              <Dices className="h-3.5 w-3.5" />
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={onOtra}
+              title="Otra página libre al azar: sin anuncios activos ni pausados"
+              className="group shrink-0"
+            >
+              <Dices className="h-3.5 w-3.5 text-primary transition-transform duration-300 group-active:rotate-180" />
+              Al azar
             </Button>
-            <Button size="icon-xs" variant="ghost" onClick={onElegir} title="Elegir la página">
+            <Button size="sm" variant="outline" onClick={onElegir} title="Elegir la página de la lista" className="shrink-0">
               <Search className="h-3.5 w-3.5" />
+              Elegir
             </Button>
           </>
         )}
