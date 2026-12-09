@@ -26,7 +26,8 @@ import { useOrigen } from "./use-origen";
  *
  * Cuentas, campañas y píxeles salen de una copia en la base de datos de todos
  * los BMs: recargar la pantalla no llama a Meta. «Sincronizar con Meta» la
- * renueva. Usa la misma API y el mismo motor que el clonador clásico.
+ * renueva. Las fanpages salen de la sección Fanpages y no se tocan desde aquí:
+ * su recuento de anuncios se actualiza allí. Usa la misma API y el mismo motor que el clonador clásico.
  */
 
 function componerNombre(v: Omit<Nombre, "final">): string {
@@ -72,11 +73,6 @@ export function ClonerV2View({ puedeEscribir }: { puedeEscribir: boolean }) {
     o.recordar(leerPrefs().cuentaOrigen ?? "");
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [c.cuentas]);
-
-  function sincronizar() {
-    c.sincronizar();
-    d.contarAnuncios();
-  }
 
   function cambiarParte(parte: "producto" | "geo" | "angulo", valor: string) {
     const v = { ...nombre, [parte]: valor };
@@ -145,9 +141,7 @@ export function ClonerV2View({ puedeEscribir }: { puedeEscribir: boolean }) {
     <div className="space-y-4">
       <BarraSync
         catalogo={c.catalogo}
-        recuentoPaginas={d.ultimoRecuento}
-        contandoPaginas={d.contando}
-        onSincronizar={sincronizar}
+        onSincronizar={c.sincronizar}
       />
 
       <Recientes recientes={recientes} nombreCuenta={nombreCuenta} onRepetir={repetir} />

@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import Link from "next/link";
 import {
   AlertTriangle, Check, Dices, Loader2, MoreHorizontal, RefreshCw, Search, X,
 } from "lucide-react";
@@ -172,13 +173,22 @@ export function PasoDestinos({ d }: { d: Destinos }) {
       <p className="mt-2 text-xs text-muted-foreground">
         {d.aviso
           ? `${d.aviso} Sin la lista de Fanpages, cada destino mantiene la página del origen.`
-          : `A cada cuenta se le asigna al azar una de las ${d.libres} páginas libres (sin anuncios activos ni pausados, publicadas, con permiso para anunciar y sin usar en clonados de los últimos 30 días).`}
+          : `A cada cuenta se le asigna al azar una de las ${d.libres} páginas libres de la sección Fanpages (sin anuncios activos ni pausados, publicadas, con permiso para anunciar y sin usar en clonados de los últimos 30 días). Recuento de anuncios ${haceCuanto(d.ultimoRecuento)}.`}{" "}
+        {!d.aviso && (
+          <Link href="/meta/fanpages" className="underline underline-offset-2 hover:text-foreground">
+            Ir a Fanpages
+          </Link>
+        )}
       </p>
       {d.sinPausados > 0 && !d.aviso && (
         <p className="mt-1 flex items-center gap-1.5 text-xs text-amber-700">
           <AlertTriangle className="h-3.5 w-3.5" />
           {d.sinPausados} página(s) sin anuncios activos no se reparten porque aún no se contaron sus
-          anuncios pausados. Sincroniza con Meta para contarlos.
+          anuncios pausados. Actualiza el recuento en la sección{" "}
+          <Link href="/meta/fanpages" className="underline underline-offset-2">
+            Fanpages
+          </Link>
+          .
         </p>
       )}
 

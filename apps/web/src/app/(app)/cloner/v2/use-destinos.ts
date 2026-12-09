@@ -1,7 +1,6 @@
 "use client";
 
 import { useMemo, useState } from "react";
-import { toast } from "sonner";
 import type { CuentaCatalogo } from "./catalogo";
 import { estadoPagina, sortearPagina, type Fanpage } from "./fanpages";
 import type { Destino } from "./tipos";
@@ -25,7 +24,6 @@ export function useDestinos(cuentas: CuentaCatalogo[]) {
   const [fanpages, setFanpages] = useState<Fanpage[]>([]);
   const [usadas, setUsadas] = useState<Set<string>>(new Set());
   const [aviso, setAviso] = useState("");
-  const [contando, setContando] = useState(false);
 
   async function cargarFanpages(): Promise<Fanpage[]> {
     try {
@@ -110,29 +108,6 @@ export function useDestinos(cuentas: CuentaCatalogo[]) {
     return ids.length - nuevos.length;
   }
 
-  /** Lanza el recuento de anuncios de Fanpages, espera a que acabe y re-sortea. */
-  async function contarAnuncios() {
-    setContando(true);
-    try {
-      const res = await fetch("/api/fanpages/ads/sync", { method: "POST" });
-      const json = (await res.json()) as { jobId?: string; error?: string };
-      if (!json.jobId) throw new Error(json.error || "No se pudo lanzar el recuento");
-      for (let i = 0; i < 180; i++) {
-        await new Promise((r) => setTimeout(r, 5000));
-        const r = await fetch(`/api/jobs/${json.jobId}`, { cache: "no-store" }).catch(() => null);
-        const j = r && r.ok ? ((await r.json()) as { job?: { status?: string } }) : null;
-        const estado = j?.job?.status;
-        if (estado && !["pending", "processing"].includes(estado)) break;
-      }
-      const paginas = await cargarFanpages();
-      if (paginas.length) sortearTodas(paginas);
-    } catch (e) {
-      toast.error(e instanceof Error ? e.message : "No se pudo contar");
-    } finally {
-      setContando(false);
-    }
-  }
-
   /** Tras clonar: esas páginas dejan de estar libres para el siguiente. */
   function marcarUsadas() {
     setUsadas((u) => {
@@ -158,10 +133,10 @@ export function useDestinos(cuentas: CuentaCatalogo[]) {
   );
 
   return {
-    cuentas, destinos, fanpages, usadas, setUsadas, aviso, contando,
+    cuentas, destinos, fanpages, usadas, setUsadas, aviso,
     sinPagina, libres, ultimoRecuento, sinPausados,
     cargarFanpages, sortearTodas, anadir, quitar, cambiar, otra, elegir, repetir,
-    contarAnuncios, marcarUsadas,
+    marcarUsadas,
   };
 }
 

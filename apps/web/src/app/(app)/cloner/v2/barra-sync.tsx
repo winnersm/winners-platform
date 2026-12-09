@@ -11,13 +11,9 @@ import { esViejo, haceCuanto, type Catalogo } from "./catalogo";
  */
 export function BarraSync({
   catalogo,
-  recuentoPaginas,
-  contandoPaginas,
   onSincronizar,
 }: {
   catalogo: Catalogo | null;
-  recuentoPaginas: string | null;
-  contandoPaginas: boolean;
   onSincronizar: () => void;
 }) {
   // Para que «hace X min» avance sin recargar.
@@ -32,7 +28,7 @@ export function BarraSync({
   }
 
   const { sync, sincronizado, cuentas } = catalogo;
-  const corriendo = sync.corriendo || contandoPaginas;
+  const corriendo = sync.corriendo;
   const viejo = esViejo(sincronizado, ahora);
   const nunca = !sincronizado;
   const pct = sync.total ? Math.round((sync.hechas / sync.total) * 100) : 0;
@@ -58,7 +54,7 @@ export function BarraSync({
             <p>
               <strong>Sincronizando con Meta…</strong>{" "}
               <span className="opacity-80">
-                {sync.corriendo ? sync.avance || "Empezando" : "Contando anuncios por página"}
+                {sync.avance || "Empezando"}
               </span>
               <span className="block text-xs opacity-70">
                 Puedes seguir trabajando con los datos guardados mientras tanto.
@@ -76,7 +72,6 @@ export function BarraSync({
               <strong>Los datos pudieron haber cambiado.</strong>{" "}
               <span className="opacity-80">
                 Copia guardada {haceCuanto(sincronizado, ahora)} · {cuentas.length} cuentas
-                {recuentoPaginas && ` · anuncios por página ${haceCuanto(recuentoPaginas, ahora)}`}
               </span>
             </p>
           )}
@@ -103,7 +98,7 @@ export function BarraSync({
           Sincronizar con Meta
         </Button>
       </div>
-      {sync.corriendo && (
+      {corriendo && (
         <div className="h-1 w-full bg-sky-100 dark:bg-sky-900/50">
           <div
             className="h-full bg-sky-500 transition-[width] duration-500"
