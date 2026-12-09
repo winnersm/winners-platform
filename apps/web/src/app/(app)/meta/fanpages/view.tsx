@@ -98,7 +98,7 @@ export default function FanpagesView() {
   const [catFilter, setCatFilter] = useState("all");
   const [pbiaFilter, setPbiaFilter] = useState("all"); // all | yes | no | unchecked
   const [healthFilter, setHealthFilter] = useState("all"); // all | published | unpublished
-  const [adsFilter, setAdsFilter] = useState("all"); // all | with | without
+  const [adsFilter, setAdsFilter] = useState("all"); // all | with | paused | without
   const [sel, setSel] = useState<Set<string>>(new Set());
   const [creatingId, setCreatingId] = useState<string | null>(null);
   const [bulking, setBulking] = useState(false);
@@ -202,13 +202,20 @@ export default function FanpagesView() {
       if (healthFilter === "published" && p.isPublished !== true) return false;
       if (healthFilter === "unpublished" && p.isPublished !== false) return false;
       if (adsFilter === "with" && !(p.activeAds && p.activeAds > 0)) return false;
-      if (adsFilter === "without" && !(p.activeAds === 0)) return false;
+      if (adsFilter === "paused" && !(p.pausedAds && p.pausedAds > 0)) return false;
+      // Sin ads = ni activos ni pausados (y contadas ambas cosas).
+      if (adsFilter === "without" && !(p.activeAds === 0 && p.pausedAds === 0)) return false;
       return true;
     })
     .sort((a, b) => {
       const c = a.name.localeCompare(b.name, "es", { numeric: true, sensitivity: "base" });
       return sortDir === "asc" ? c : -c;
     });
+
+  // Totales de anuncios de las páginas visibles y cuándo se contaron.
+  const totalActivos = visible.reduce((n, p) => n + (p.activeAds ?? 0), 0);
+  const totalPausados = visible.reduce((n, p) => n + (p.pausedAds ?? 0), 0);
+  const adsContados = pages.map((p) => p.adsSyncedAt).filter(Boolean).sort().at(-1) ?? null;
 
   function toggle(id: string) {
     setSel((s) => { const n = new Set(s); n.has(id) ? n.delete(id) : n.add(id); return n; });
@@ -301,15 +308,22 @@ export default function FanpagesView() {
             {loading ? "Cargando…" : `${visible.length}${visible.length !== pages.length ? ` / ${pages.length}` : ""} páginas`}
           </span>
           {lastSync && <span className="text-[11px] text-muted-foreground/60">· sync {new Date(lastSync).toLocaleString("es-MX", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" })}</span>}
+          {adsContados && (
+            <span className="text-[11px] text-muted-foreground">
+              · <span className="font-medium text-green-700 tabular-nums">{totalActivos}</span> ads activos ·{" "}
+              <span className="font-medium text-amber-600 tabular-nums">{totalPausados}</span> pausados
+              <span className="text-muted-foreground/60"> (contados {new Date(adsContados).toLocaleString("es-MX", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" })})</span>
+            </span>
+          )}
         </div>
         <div className="flex items-center gap-2 flex-wrap">
           <Button variant="outline" size="sm" onClick={() => verifyPbia(visible.map((p) => p.id))} disabled={verifying || loading || pages.length === 0}>
             {verifying ? <Loader2 className="h-4 w-4 mr-1 animate-spin" /> : <ShieldCheck className="h-4 w-4 mr-1" />}
             Verificar PBIA
           </Button>
-          <Button variant="outline" size="sm" onClick={syncAds} disabled={syncingAds || loading || pages.length === 0} title="Contar ads activos por página (recorre las cuentas)">
+          <Button variant="outline" size="sm" onClick={syncAds} disabled={syncingAds || loading || pages.length === 0} title="Contar los ads activos y pausados de cada página (recorre las cuentas)">
             {syncingAds ? <Loader2 className="h-4 w-4 mr-1 animate-spin" /> : <Megaphone className="h-4 w-4 mr-1" />}
-            Ads activos
+            Contar ads
           </Button>
           <Button variant="outline" size="sm" onClick={exportCsv} title="Exportar página→ig_id (CSV)" disabled={pages.length === 0}>
             <Download className="h-4 w-4" />
@@ -376,11 +390,12 @@ export default function FanpagesView() {
 
         <Select value={adsFilter} onValueChange={(v) => v && setAdsFilter(v)}>
           <SelectTrigger className="h-9 w-36 text-xs bg-white max-md:flex-1">
-            <SelectValue>{{ all: "Ads: todas", with: "Con ads activos", without: "Sin ads" }[adsFilter]}</SelectValue>
+            <SelectValue>{{ all: "Ads: todas", with: "Con ads activos", paused: "Con ads pausados", without: "Sin ads" }[adsFilter]}</SelectValue>
           </SelectTrigger>
           <SelectContent>
             <SelectItem value="all" className="text-xs">Ads: todas</SelectItem>
             <SelectItem value="with" className="text-xs">Con ads activos</SelectItem>
+            <SelectItem value="paused" className="text-xs">Con ads pausados</SelectItem>
             <SelectItem value="without" className="text-xs">Sin ads</SelectItem>
           </SelectContent>
         </Select>
@@ -414,14 +429,15 @@ export default function FanpagesView() {
               <TableHead className="py-2 text-[10px] font-semibold w-10 text-center">LINK</TableHead>
               <TableHead className="py-2 text-[10px] font-semibold min-w-[150px]">BUSINESS MANAGER</TableHead>
               <TableHead className="py-2 text-[10px] font-semibold min-w-[90px]">ESTADO</TableHead>
-              <TableHead className="py-2 text-[10px] font-semibold min-w-[80px] text-right">ADS ACT.</TableHead>
+              <TableHead className="py-2 text-[10px] font-semibold min-w-[70px] text-right">ADS ACTIVOS</TableHead>
+              <TableHead className="py-2 text-[10px] font-semibold min-w-[70px] text-right" title="Pausados por el anuncio, su adset o su campaña">ADS PAUSADOS</TableHead>
               <TableHead className="py-2 text-[10px] font-semibold min-w-[130px]">CATEGORÍA</TableHead>
               <TableHead className="py-2 text-[10px] font-semibold min-w-[180px]">PBIA (ig_id)</TableHead>
             </TableRow>
           </TableHeader>
           <TableBody>
             {visible.length === 0 ? (
-              <TableRow><TableCell colSpan={8} className="text-center py-16 text-muted-foreground text-sm">Sin páginas</TableCell></TableRow>
+              <TableRow><TableCell colSpan={9} className="text-center py-16 text-muted-foreground text-sm">Sin páginas</TableCell></TableRow>
             ) : visible.map((p) => (
               <TableRow key={p.id} className={sel.has(p.id) ? "bg-primary/5" : ""}>
                 <TableCell className="py-2">
@@ -470,11 +486,11 @@ export default function FanpagesView() {
                   {p.activeAds == null
                     ? <span className="text-[11px] text-muted-foreground/50">—</span>
                     : <span className={`text-xs tabular-nums font-medium ${p.activeAds > 0 ? "text-green-700" : "text-muted-foreground/60"}`}>{p.activeAds}</span>}
-                  {p.pausedAds ? (
-                    <span className="block text-[10px] tabular-nums text-amber-600" title="Anuncios pausados (por el anuncio, su adset o su campaña)">
-                      +{p.pausedAds} pausados
-                    </span>
-                  ) : null}
+                </TableCell>
+                <TableCell className="py-2 text-right">
+                  {p.pausedAds == null
+                    ? <span className="text-[11px] text-muted-foreground/50" title="Sin contar: pulsa «Contar ads»">—</span>
+                    : <span className={`text-xs tabular-nums font-medium ${p.pausedAds > 0 ? "text-amber-600" : "text-muted-foreground/60"}`}>{p.pausedAds}</span>}
                 </TableCell>
                 <TableCell className="py-2"><span className="text-[11px] text-muted-foreground">{p.category ?? "—"}</span></TableCell>
                 <TableCell className="py-2">
