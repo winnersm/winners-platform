@@ -178,7 +178,7 @@ export async function syncListingsForOperation(
 export async function syncAllListings(
   scope: SyncScope = "all", presets: string[] = LISTING_PRESETS, structure = true,
 ): Promise<void> {
-  const ops = await prisma.operation.findMany({ select: { id: true, name: true } });
+  const ops = await prisma.operation.findMany({ where: { active: true }, select: { id: true, name: true } });
   for (const op of ops) {
     try {
       const n = await syncListingsForOperation(op.id, presets, scope, structure);

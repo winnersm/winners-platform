@@ -96,6 +96,16 @@ const NAV_GROUPS: { label: string; module: Module; items: NavItem[] }[] = [
     ],
   },
   {
+    label: "Clonador",
+    module: "CLONER",
+    items: [
+      { scope: "clonar", href: "/cloner", label: "Clonar", icon: CopyPlus, module: "CLONER" },
+      { scope: "plantillas", href: "/cloner/plantillas", label: "Plantillas", icon: LayoutTemplate, module: "CLONER" },
+      { scope: "tokens", href: "/cloner/tokens", label: "Tokens", icon: KeyRound, module: "CLONER" },
+      { scope: "historial", href: "/cloner/historial", label: "Historial", icon: History, module: "CLONER" },
+    ],
+  },
+  {
     label: "Automations",
     module: "AUTOMATIONS",
     items: [
@@ -117,16 +127,6 @@ const NAV_GROUPS: { label: string; module: Module; items: NavItem[] }[] = [
     label: "Monitor",
     module: "MONITOR",
     items: [{ href: "/monitor", label: "Tracking links", icon: Activity, module: "MONITOR" }],
-  },
-  {
-    label: "Clonador",
-    module: "CLONER",
-    items: [
-      { scope: "clonar", href: "/cloner", label: "Clonar", icon: CopyPlus, module: "CLONER" },
-      { scope: "plantillas", href: "/cloner/plantillas", label: "Plantillas", icon: LayoutTemplate, module: "CLONER" },
-      { scope: "tokens", href: "/cloner/tokens", label: "Tokens", icon: KeyRound, module: "CLONER" },
-      { scope: "historial", href: "/cloner/historial", label: "Historial", icon: History, module: "CLONER" },
-    ],
   },
   {
     label: "Administración",

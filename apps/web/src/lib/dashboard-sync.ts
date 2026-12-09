@@ -149,7 +149,7 @@ export async function syncDashboardForOperation(
 
 // Sincroniza TODAS las operaciones (lo llama el job en segundo plano).
 export async function syncAllDashboards(presets: string[] = DASHBOARD_PRESETS): Promise<void> {
-  const ops = await prisma.operation.findMany({ select: { id: true, name: true } });
+  const ops = await prisma.operation.findMany({ where: { active: true }, select: { id: true, name: true } });
   for (const op of ops) {
     try {
       const r = await syncDashboardForOperation(op.id, presets);

@@ -142,7 +142,7 @@ export async function syncFanpages(operationId: string): Promise<{ synced: numbe
 // operación activa; esto cubre las demás y evita que su lista se quede vieja.
 // Cada operación va en su propio try: que una falle no frena a las otras.
 export async function syncAllFanpages(): Promise<void> {
-  const ops = await prisma.operation.findMany({ select: { id: true, name: true } });
+  const ops = await prisma.operation.findMany({ where: { active: true }, select: { id: true, name: true } });
   for (const op of ops) {
     try {
       if (!(await hasFanpageToken(op.id))) {

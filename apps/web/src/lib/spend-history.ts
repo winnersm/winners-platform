@@ -167,7 +167,7 @@ export async function syncSpendDailyForOperation(
 // Ya no está programado (lo cubre el sync de Rendimiento). Se conserva por si
 // queda algún job SYNC_SPEND_DAILY encolado.
 export async function syncAllSpendDaily(trailingDays = 4): Promise<void> {
-  const ops = await prisma.operation.findMany({ select: { id: true, name: true } });
+  const ops = await prisma.operation.findMany({ where: { active: true }, select: { id: true, name: true } });
   for (const op of ops) {
     try {
       const r = await syncSpendDailyForOperation(op.id, trailingDays);

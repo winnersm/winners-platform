@@ -17,7 +17,7 @@ export default async function UsersPage() {
         memberships: { select: { operationId: true } },
       },
     }),
-    prisma.operation.findMany({ orderBy: { name: "asc" } }),
+    prisma.operation.findMany({ where: { active: true }, orderBy: { name: "asc" } }),
   ]);
 
   const canEdit = actor.role === "OWNER";
