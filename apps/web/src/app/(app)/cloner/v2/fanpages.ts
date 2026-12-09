@@ -33,9 +33,8 @@ export interface EstadoPagina {
  * anunciar y sin usar en un clonado reciente ni en otro destino de este.
  *
  * Una página que nunca se contó no se da por libre: «sin dato» no es «cero».
- * Las filas contadas antes de que existiera el recuento de pausados
- * (`pausedAds` nulo) se aceptan con solo los activos, y la pantalla avisa de
- * que conviene actualizar.
+ * Tampoco las contadas antes de que existiera el recuento de pausados
+ * (`pausedAds` nulo): podrían tener campañas pausadas.
  */
 export function estadoPagina(
   p: Fanpage,
@@ -44,7 +43,8 @@ export function estadoPagina(
 ): EstadoPagina {
   if (p.activeAds == null) return { libre: false, motivo: "sin contar" };
   if (p.activeAds > 0) return { libre: false, motivo: `${p.activeAds} anuncio(s) activo(s)` };
-  if (p.pausedAds && p.pausedAds > 0) {
+  if (p.pausedAds == null) return { libre: false, motivo: "sin contar pausados" };
+  if (p.pausedAds > 0) {
     return { libre: false, motivo: `${p.pausedAds} anuncio(s) pausado(s)` };
   }
   if (p.isPublished === false) return { libre: false, motivo: "no publicada" };

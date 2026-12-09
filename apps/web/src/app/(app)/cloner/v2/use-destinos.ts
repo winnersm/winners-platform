@@ -151,7 +151,11 @@ export function useDestinos(cuentas: CuentaCatalogo[]) {
     const fechas = fanpages.map((p) => p.adsSyncedAt).filter(Boolean) as string[];
     return fechas.sort().at(-1) ?? null;
   }, [fanpages]);
-  const sinPausados = fanpages.length > 0 && fanpages.every((p) => p.pausedAds == null);
+  /** Páginas que no se reparten porque aún no se contaron sus anuncios pausados. */
+  const sinPausados = useMemo(
+    () => fanpages.filter((p) => p.activeAds === 0 && p.pausedAds == null).length,
+    [fanpages],
+  );
 
   return {
     cuentas, destinos, fanpages, usadas, setUsadas, aviso, contando,

@@ -2,7 +2,6 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ChevronRight, Search } from "lucide-react";
-import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
 import {
   Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle,
@@ -220,9 +219,8 @@ export function Plegable({
 }
 
 /**
- * Elegir a mano la página de un destino, buscando por nombre o ID. Por defecto
- * enseña solo las libres; se puede ver todas para escoger una ocupada a
- * sabiendas.
+ * Elegir a mano la página de un destino, buscando por nombre o ID. Solo
+ * aparecen las libres: las que tienen anuncios, activos o pausados, no.
  */
 export function SelectorFanpage({
   abierto,
@@ -242,16 +240,14 @@ export function SelectorFanpage({
   onCerrar: () => void;
 }) {
   const [texto, setTexto] = useState("");
-  const [todas, setTodas] = useState(false);
 
   const lista = useMemo(() => {
     return paginas
       .filter((p) => coincide(p, texto))
-      .map((p) => ({ p, estado: estadoPagina(p, usadas, ocupadasAqui) }))
-      .filter((x) => todas || x.estado.libre)
-      .sort((a, b) => a.p.name.localeCompare(b.p.name, "es", { numeric: true }))
+      .filter((p) => estadoPagina(p, usadas, ocupadasAqui).libre)
+      .sort((a, b) => a.name.localeCompare(b.name, "es", { numeric: true }))
       .slice(0, 200);
-  }, [paginas, texto, todas, usadas, ocupadasAqui]);
+  }, [paginas, texto, usadas, ocupadasAqui]);
 
   return (
     <Dialog open={abierto} onOpenChange={(o) => !o && onCerrar()}>
@@ -259,7 +255,8 @@ export function SelectorFanpage({
         <DialogHeader>
           <DialogTitle>Página para {cuenta}</DialogTitle>
           <DialogDescription>
-            Salen de la sección Fanpages. Busca por nombre o por ID.
+            Páginas libres de la sección Fanpages: sin anuncios activos ni pausados. Busca por
+            nombre o por ID.
           </DialogDescription>
         </DialogHeader>
 
@@ -274,42 +271,28 @@ export function SelectorFanpage({
               className="pl-8"
             />
           </div>
-          <label className="flex items-center gap-1.5 text-sm">
-            <input
-              type="checkbox"
-              checked={todas}
-              onChange={(e) => setTodas(e.target.checked)}
-            />
-            Ver también las ocupadas
-          </label>
         </div>
 
         <div className="max-h-[55vh] space-y-1 overflow-y-auto">
           {!lista.length && (
             <p className="p-2 text-sm text-muted-foreground">
-              {todas ? "Ninguna página coincide." : "Ninguna página libre coincide."}
+              Ninguna página libre coincide.
             </p>
           )}
-          {lista.map(({ p, estado }) => (
+          {lista.map((p) => (
             <button
               key={p.id}
               type="button"
               onClick={() => onElegir(p)}
               className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-sm hover:bg-accent"
             >
-              <span className="min-w-0 flex-1 truncate">{p.name}</span>
-              <span className="shrink-0 font-mono text-xs text-muted-foreground">{p.id}</span>
+              <span className="min-w-0 flex-1 truncate">
+                {p.name} <span className="font-mono text-xs text-muted-foreground">- {p.id}</span>
+              </span>
               {p.bm && (
                 <span className="hidden max-w-40 shrink-0 truncate text-xs text-muted-foreground sm:inline">
                   {p.bm.name}
                 </span>
-              )}
-              {estado.libre ? (
-                <Badge variant="secondary" className="shrink-0 text-xs">libre</Badge>
-              ) : (
-                <Badge variant="outline" className="shrink-0 text-xs text-amber-700">
-                  {estado.motivo}
-                </Badge>
               )}
             </button>
           ))}

@@ -172,13 +172,13 @@ export function PasoDestinos({ d }: { d: Destinos }) {
       <p className="mt-2 text-xs text-muted-foreground">
         {d.aviso
           ? `${d.aviso} Sin la lista de Fanpages, cada destino mantiene la página del origen.`
-          : `A cada cuenta se le asigna al azar una de las ${d.libres} páginas libres (sin anuncios, publicadas, con permiso para anunciar y sin usar en clonados de los últimos 30 días).`}
+          : `A cada cuenta se le asigna al azar una de las ${d.libres} páginas libres (sin anuncios activos ni pausados, publicadas, con permiso para anunciar y sin usar en clonados de los últimos 30 días).`}
       </p>
-      {d.sinPausados && !d.aviso && (
+      {d.sinPausados > 0 && !d.aviso && (
         <p className="mt-1 flex items-center gap-1.5 text-xs text-amber-700">
           <AlertTriangle className="h-3.5 w-3.5" />
-          El último recuento no incluye los anuncios pausados. Sincroniza para no repartir páginas con
-          campañas pausadas.
+          {d.sinPausados} página(s) sin anuncios activos no se reparten porque aún no se contaron sus
+          anuncios pausados. Sincroniza con Meta para contarlos.
         </p>
       )}
 
@@ -254,7 +254,9 @@ function FilaDestino({
               className="flex max-w-full items-center gap-1.5 rounded-md px-1.5 py-0.5 text-left hover:bg-accent"
               title="Cambiar la página"
             >
-              <span className="truncate">{x.pagina.nombre}</span>
+              <span className="truncate">
+                {x.pagina.nombre} <span className="font-mono text-xs text-muted-foreground">- {x.pagina.id}</span>
+              </span>
               {x.modo === "auto" && <Badge variant="secondary" className="shrink-0 text-[10px]">al azar</Badge>}
               {x.otroBm && (
                 <Badge
