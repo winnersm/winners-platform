@@ -233,13 +233,18 @@ function calcMetrics(ins: Insights | undefined) {
   const cpc = ins.cpc ? parseFloat(ins.cpc) : null;
   const ctr = ins.ctr ? parseFloat(ins.ctr) : null;
   const uctr = ins.unique_link_clicks_ctr ? parseFloat(ins.unique_link_clicks_ctr) : null;
+  // Clics en el enlace = inline_link_clicks (lo que Ads Manager llama así).
+  const impressions = parseFloat(ins.impressions || "0");
+  const linkClicks = parseFloat(ins.inline_link_clicks || "0");
+  const cpcLink = linkClicks > 0 && spend > 0 ? spend / linkClicks : null;
+  const ctrLink = impressions > 0 ? (linkClicks / impressions) * 100 : null;
   const icRaw = getInitiateCheckout(ins);
   const ic = icRaw > 0 ? icRaw : null;
   const costPerIc = ic && ic > 0 && spend > 0 ? spend / ic : null;
   const leadsRaw = getLeads(ins);
   const leads = leadsRaw > 0 ? leadsRaw : null;
   const cpl = leads && spend > 0 ? spend / leads : null;
-  return { spend, revenue, sales, profit, cpa, roi, cpm, cpc, ctr, uctr, ic, costPerIc, leads, cpl };
+  return { spend, revenue, sales, profit, cpa, roi, cpm, cpc, ctr, uctr, linkClicks, cpcLink, ctrLink, ic, costPerIc, leads, cpl };
 }
 
 // Resultado de la fila: una franja a la izquierda. El color de la fila entera
@@ -311,6 +316,9 @@ const COLUMNS: ColumnDef[] = [
   { key: "cpc", label: "CPC", title: "CPC", hint: "Costo por clic (todos los clics).", w: "w-20", money: true, cell: money("cpc") },
   { key: "ctr", label: "CTR", title: "CTR", hint: "Porcentaje de impresiones que terminaron en clic (todos los clics).", w: "w-14", cell: pct("ctr") },
   { key: "uctr", label: "U-CTR", title: "CTR único", hint: "CTR único: personas distintas que hicieron clic en el enlace ÷ alcance.", w: "w-14", cell: pct("uctr") },
+  { key: "linkClicks", label: "CLICS ENL.", title: "Clics en el enlace", hint: "Clics en el enlace del anuncio que llevan al destino (inline_link_clicks), como en Ads Manager.", w: "w-16", cell: count("linkClicks") },
+  { key: "cpcLink", label: "CPC ENL.", title: "CPC del enlace", hint: "Costo por clic en el enlace: gasto ÷ clics en el enlace.", w: "w-20", money: true, cell: money("cpcLink") },
+  { key: "ctrLink", label: "CTR ENL.", title: "CTR del enlace", hint: "Porcentaje de impresiones que terminaron en clic en el enlace.", w: "w-14", cell: pct("ctrLink") },
   { key: "ic", label: "IC", title: "Pagos iniciados (IC)", hint: "Pagos iniciados (Initiate Checkout): veces que alguien empezó el pago.", w: "w-16", cell: count("ic") },
   { key: "costPerIc", label: "$/IC", title: "Costo por pago iniciado", hint: "Costo por pago iniciado: gasto ÷ IC.", w: "w-20", money: true, cell: money("costPerIc") },
   { key: "leads", label: "LEADS", title: "Leads", hint: "Leads registrados (formulario instantáneo + evento Lead del píxel), deduplicados como en Ads Manager.", w: "w-16", cell: count("leads") },
@@ -393,7 +401,7 @@ function MetricCells({ metrics, loading, columns, currency }: {
 
 /** Suma de filas recalculando los derivados. factor = conversión a la moneda del total. */
 function sumMetrics(items: Array<{ ins: Insights | undefined; factor: number }>): Metrics {
-  let spend = 0, revenue = 0, sales = 0, ic = 0, leads = 0, impressions = 0, clicks = 0;
+  let spend = 0, revenue = 0, sales = 0, ic = 0, leads = 0, impressions = 0, clicks = 0, linkClicks = 0;
   for (const { ins, factor } of items) {
     const m = calcMetrics(ins);
     if (!m || !ins) continue;
@@ -404,6 +412,7 @@ function sumMetrics(items: Array<{ ins: Insights | undefined; factor: number }>)
     leads += m.leads ?? 0;
     impressions += parseFloat(ins.impressions || "0");
     clicks += parseFloat(ins.clicks || "0");
+    linkClicks += m.linkClicks;
   }
   const profit = revenue - spend;
   return {
@@ -414,6 +423,9 @@ function sumMetrics(items: Array<{ ins: Insights | undefined; factor: number }>)
     cpc: clicks > 0 ? spend / clicks : null,
     ctr: impressions > 0 ? (clicks / impressions) * 100 : null,
     uctr: NaN, // necesitaría los clics únicos de toda la vista
+    linkClicks,
+    cpcLink: linkClicks > 0 && spend > 0 ? spend / linkClicks : null,
+    ctrLink: impressions > 0 ? (linkClicks / impressions) * 100 : null,
     ic: ic > 0 ? ic : null,
     costPerIc: ic > 0 && spend > 0 ? spend / ic : null,
     leads: leads > 0 ? leads : null,
@@ -457,11 +469,12 @@ function Checkbox({ checked, indeterminate, onToggle, label, className = "h-3.5 
 
 const MOBILE_LABEL: Record<keyof Metrics, string> = {
   sales: "Ventas", spend: "Gasto", revenue: "Ingresos", profit: "Profit", cpa: "CPA", roi: "ROI",
-  cpm: "CPM", cpc: "CPC", ctr: "CTR", uctr: "U-CTR", ic: "IC", costPerIc: "$/IC",
+  cpm: "CPM", cpc: "CPC", ctr: "CTR", uctr: "U-CTR",
+  linkClicks: "Clics enl.", cpcLink: "CPC enl.", ctrLink: "CTR enl.", ic: "IC", costPerIc: "$/IC",
   leads: "Leads", cpl: "CPL",
 };
 const MOBILE_PRIMARY: Array<keyof Metrics> = ["spend", "revenue", "profit", "roi"];
-const MOBILE_EXTRA: Array<keyof Metrics> = ["sales", "cpa", "cpm", "cpc", "ctr", "uctr", "ic", "costPerIc", "leads", "cpl"];
+const MOBILE_EXTRA: Array<keyof Metrics> = ["sales", "cpa", "cpm", "cpc", "ctr", "uctr", "linkClicks", "cpcLink", "ctrLink", "ic", "costPerIc", "leads", "cpl"];
 const MOBILE_SORT = [...COLUMNS.map(c => ({ value: c.key as string, label: MOBILE_LABEL[c.key] })), { value: "name", label: "Nombre" }];
 
 /** Importe abreviado: en una tarjeta no cabe una cifra completa en cuatro columnas. */
@@ -479,7 +492,7 @@ function MobileMetric({ metric, metrics, currency, loading }: {
   const text = Number.isNaN(v) ? "—"
     : MONEY_KEYS.has(metric) ? fmtShort(v, currency)
       : metric === "roi" ? `${v.toFixed(0)}%`
-        : metric === "ctr" || metric === "uctr" ? fmtP(v)
+        : metric === "ctr" || metric === "uctr" || metric === "ctrLink" ? fmtP(v)
           : fmtI(v);
   const tone = !v ? "text-muted-foreground"
     : metric === "profit" || metric === "roi" ? (v > 0 ? "text-success" : "text-danger") : "";
