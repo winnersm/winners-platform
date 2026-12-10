@@ -1,7 +1,7 @@
 import { Prisma } from "@winners/db";
 import { prisma } from "@winners/db";
 import {
-  getAdAccounts, getCampaigns, getAdSets, getAds, getInsights, getAccountCooldown,
+  getAdAccounts, getCampaigns, getAdSets, getAds, getInsights, getAccountCooldown, isStaleResult,
   type MetaAdAccount, type MetaCampaign, type MetaAdSet, type MetaAd, type MetaInsights,
 } from "@/lib/meta-api";
 import { serializeError } from "@/lib/meta-errors";
@@ -61,8 +61,78 @@ export async function readSnapshotWithAge<T = unknown>(
 
 /** Guarda una lectura en vivo como copia (lo usan las rutas al pulsar «Sincronizar con Meta»). */
 export async function saveListingSnapshot(operationId: string, accountId: string, kind: string, datePreset: string, data: unknown) {
-  try { await upsertSnapshot(operationId, accountId.replace("act_", ""), kind, datePreset, data); }
+  try { await saveUnlessStale(operationId, accountId.replace("act_", ""), kind, datePreset, data); }
   catch (e) { console.warn("[listing-sync] no se pudo guardar la copia", kind, e); }
+}
+
+/**
+ * Guarda la lectura salvo que venga de la copia de respaldo de Redis (Meta limitó la
+ * cuenta): esa no es de ahora, y guardarla con hora nueva haría pasar datos viejos por
+ * recientes. Se conserva la copia anterior, que tiene su hora real.
+ */
+async function saveUnlessStale(
+  operationId: string, accountId: string, kind: string, datePreset: string, data: unknown, stale = isStaleResult(data),
+) {
+  if (stale) {
+    console.warn(`[listing-sync] ${kind}${datePreset ? `/${datePreset}` : ""} cuenta ${accountId}: Meta limitó la cuenta; se conserva la copia anterior`);
+    return;
+  }
+  await upsertSnapshot(operationId, accountId, kind, datePreset, data);
+}
+
+// Niveles superiores de cada copia: campaña > ad set > anuncio, en estructura y en métricas.
+const PARENT_KINDS: Record<string, string[]> = {
+  adsets: ["campaigns"],
+  ads: ["adsets", "campaigns"],
+  "ins:adset": ["ins:campaign"],
+  "ins:ad": ["ins:adset", "ins:campaign"],
+};
+const BEHIND_MARGIN_MS = 5 * 60 * 1000;
+
+/**
+ * Si la copia de un nivel es más vieja (por más de 5 min) que la de alguno de sus niveles
+ * superiores del mismo periodo, devuelve la hora de la más reciente de esas. Pasa cuando
+ * una sincronización renovó campañas y ad sets pero no anuncios: servirla tal cual
+ * mostraría totales que no cuadran entre pestañas. Solo se mira hacia arriba, para que
+ * renovar un nivel no deje «atrasado» al de arriba y se pidan unos a otros sin fin.
+ */
+export async function parentSyncedAfter(
+  operationId: string, accountId: string, kind: string, datePreset: string, syncedAt: Date,
+): Promise<Date | null> {
+  const parents = PARENT_KINDS[kind];
+  if (!parents) return null;
+  const row = await prisma.listingSnapshot.findFirst({
+    where: {
+      operationId, accountId: accountId.replace("act_", ""), kind: { in: parents }, datePreset,
+      syncedAt: { gt: new Date(syncedAt.getTime() + BEHIND_MARGIN_MS) },
+    },
+    orderBy: { syncedAt: "desc" },
+    select: { syncedAt: true },
+  });
+  return row?.syncedAt ?? null;
+}
+
+/** «10:05» en hora Colombia, para los avisos. */
+export function hhmmBogota(d: Date): string {
+  return d.toLocaleTimeString("es-CO", { timeZone: "America/Bogota", hour: "2-digit", minute: "2-digit", hour12: false });
+}
+
+/**
+ * Lo que necesita una ruta para decidir si renueva en vivo una copia atrasada respecto a
+ * su nivel superior: la hora de ese nivel y, si la cuenta se está enfriando por cuota, el
+ * motivo (entonces no se pide a Meta y se avisa). null = la copia no va atrasada.
+ */
+export async function behindParent(
+  operationId: string, accountId: string, kind: string, datePreset: string, syncedAt: Date,
+): Promise<{ parentAt: Date; title: string; cooling: string | null } | null> {
+  const parentAt = await parentSyncedAfter(operationId, accountId, kind, datePreset, syncedAt);
+  if (!parentAt) return null;
+  const cd = await getAccountCooldown(accountId.replace("act_", ""));
+  return {
+    parentAt,
+    title: `Datos de las ${hhmmBogota(syncedAt)}; el nivel superior es de las ${hhmmBogota(parentAt)}`,
+    cooling: cd.seconds > 0 ? (cd.reason ?? "cuota alta") : null,
+  };
 }
 
 async function upsertSnapshot(operationId: string, accountId: string, kind: string, datePreset: string, data: unknown) {
@@ -102,12 +172,14 @@ export async function syncListingsForAccount(
   if (doLight && structure) try {
     const all: MetaCampaign[] = [];
     let cursor: string | undefined = undefined;
+    let stale = false;
     do {
       const r = await getCampaigns(rawId, cursor, bmId, operationId, { force: true });
+      stale ||= !!r.stale;
       all.push(...r.campaigns);
       cursor = r.nextCursor ?? undefined;
     } while (cursor);
-    await upsertSnapshot(operationId, rawId, "campaigns", "", all);
+    await saveUnlessStale(operationId, rawId, "campaigns", "", all, stale);
   } catch (e) { logSyncError("campañas", rawId, e); /* conservar snapshot anterior */ }
 
   // Adsets (todos de la cuenta — traen campaign_id para filtrar por campaña).
@@ -116,7 +188,7 @@ export async function syncListingsForAccount(
     await wait(200);
     try {
       const adsets: MetaAdSet[] = await getAdSets(rawId, undefined, bmId, operationId, { force: true });
-      await upsertSnapshot(operationId, rawId, "adsets", "", adsets);
+      await saveUnlessStale(operationId, rawId, "adsets", "", adsets);
     } catch (e) { logSyncError("adsets", rawId, e); }
     await wait(200);
   }
@@ -125,7 +197,7 @@ export async function syncListingsForAccount(
     // Ads (todos de la cuenta — traen adset_id para filtrar por adset).
     try {
       const ads: MetaAd[] = await getAds(rawId, undefined, bmId, operationId, { force: true });
-      await upsertSnapshot(operationId, rawId, "ads", "", ads);
+      await saveUnlessStale(operationId, rawId, "ads", "", ads);
     } catch (e) { logSyncError("ads", rawId, e); }
     await wait(200);
   }
@@ -137,7 +209,7 @@ export async function syncListingsForAccount(
       try {
         const force = opts.force || preset === "today";
         const ins: MetaInsights[] = await getInsights(rawId, level, preset, bmId, operationId, { force });
-        await upsertSnapshot(operationId, rawId, `ins:${level}`, preset, ins);
+        await saveUnlessStale(operationId, rawId, `ins:${level}`, preset, ins);
       } catch (e) { logSyncError(`insights ${level}/${preset}`, rawId, e); }
       await wait(200);
     }

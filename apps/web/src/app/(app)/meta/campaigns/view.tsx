@@ -1290,6 +1290,12 @@ function ManagerInner() {
         const res = await fetch(steps[i].url);
         const json = await res.json().catch(() => ({}));
         if (!res.ok) { failed.push(steps[i].label); toastApiError(json, `No se pudo sincronizar: ${steps[i].label}`); out.push(null); continue; }
+        // Meta no respondió y la ruta devolvió la copia guardada: se muestra, avisando, pero
+        // el paso no cuenta como sincronizado.
+        if (json.stale) {
+          failed.push(steps[i].label);
+          toastApiError({ errorInfo: json.errorInfo, error: json.staleReason }, `Sin datos nuevos: ${steps[i].label}`);
+        }
         out.push(json);
       } catch {
         failed.push(steps[i].label);

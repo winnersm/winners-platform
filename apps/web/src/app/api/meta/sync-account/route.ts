@@ -1,12 +1,13 @@
 import { NextRequest, NextResponse } from "next/server";
 import { auth } from "@/lib/auth";
 import {
-  getCampaigns, getAdSets, getAds, invalidateAccountCaches,
+  getCampaigns, getAdSets, getAds, invalidateAccountCaches, isStaleResult,
   type MetaCampaign, type MetaAdSet, type MetaAd,
 } from "@/lib/meta-api";
 import { getActiveOperationId } from "@/lib/operation";
 import { saveListingSnapshot } from "@/lib/listing-sync";
 import { errorResponse } from "@/lib/api-error";
+import { MetaApiError } from "@/lib/meta-errors";
 import { markMetaSource } from "@/lib/meta-calls";
 
 // «Sincronizar con Meta» de UNA cuenta, paso a paso para que la UI muestre el progreso.
@@ -14,6 +15,8 @@ import { markMetaSource } from "@/lib/meta-calls";
 // vigente en la DB y la devuelve tal cual. El general de todas las cuentas lo hace el job.
 //   step=campaigns | adsets | ads
 // Las métricas van por /api/meta/insights?refresh=true, que ya las guarda.
+// Si Meta limita la cuenta y solo queda la copia de respaldo, el paso falla: no se guarda
+// ni se da por sincronizado algo que no es de ahora.
 export async function GET(req: NextRequest) {
   const session = await auth();
   if (!session?.user) return NextResponse.json({ error: "No autorizado" }, { status: 401 });
@@ -35,6 +38,7 @@ export async function GET(req: NextRequest) {
       let cursor: string | undefined;
       do {
         const r = await getCampaigns(accountId, cursor, bmId, op, { force: true });
+        if (r.stale) notNow(accountId, "campaigns");
         all.push(...r.campaigns);
         cursor = r.nextCursor ?? undefined;
       } while (cursor);
@@ -43,13 +47,20 @@ export async function GET(req: NextRequest) {
     }
     if (step === "adsets") {
       const adsets: MetaAdSet[] = await getAdSets(accountId, undefined, bmId, op, { force: true });
+      if (isStaleResult(adsets)) notNow(accountId, "adsets");
       if (op) await saveListingSnapshot(op, accountId, "adsets", "", adsets);
       return NextResponse.json({ adsets, count: adsets.length, syncedAt: new Date(), source: "meta" });
     }
     const ads: MetaAd[] = await getAds(accountId, undefined, bmId, op, { force: true });
+    if (isStaleResult(ads)) notNow(accountId, "ads");
     if (op) await saveListingSnapshot(op, accountId, "ads", "", ads);
     return NextResponse.json({ ads, count: ads.length, syncedAt: new Date(), source: "meta" });
   } catch (err) {
     return errorResponse(err, `sync-account ${step}`);
   }
+}
+
+/** Meta limitó la cuenta y solo hay copia de respaldo: el paso no cuenta como sincronizado. */
+function notNow(accountId: string, edge: string): never {
+  throw new MetaApiError({ code: 17, message: "Meta limitó la cuenta y no devolvió datos nuevos", endpoint: `GET act_${accountId}/${edge}` });
 }

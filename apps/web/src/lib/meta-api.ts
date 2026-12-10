@@ -757,6 +757,15 @@ export async function getCampaigns(
 /** force = saltarse el caché fresco y pedir a Meta (botón «Traer de Meta»). */
 export interface FetchOpts { force?: boolean }
 
+// Listas servidas desde la copia de respaldo de Redis porque Meta limitó la cuenta.
+// No son datos de ahora: quien sincroniza no debe guardarlas con hora nueva.
+const staleResults = new WeakSet<object>();
+function markStale<T extends object>(v: T): T { staleResults.add(v); return v; }
+/** true si la lista salió de la copia de respaldo (Meta no respondió por límite de cuota). */
+export function isStaleResult(v: unknown): boolean {
+  return typeof v === "object" && v !== null && staleResults.has(v);
+}
+
 export interface MetaAdSet {
   id: string;
   name: string;
@@ -794,7 +803,7 @@ export async function getAdSets(
   } catch (e) {
     if (isRateLimit(e)) {
       const s = await redis.get(staleKey);
-      if (s) return JSON.parse(s);
+      if (s) return markStale(JSON.parse(s));
     }
     throw e;
   }
@@ -843,7 +852,7 @@ export async function getAds(
   } catch (e) {
     if (isRateLimit(e)) {
       const s = await redis.get(staleKey);
-      if (s) return JSON.parse(s);
+      if (s) return markStale(JSON.parse(s));
     }
     throw e;
   }
@@ -920,7 +929,7 @@ export async function getInsights(
       // Rate limit → servir el último dato bueno en vez de fallar.
       if (isRateLimit(e)) {
         const s = await redis.get(staleKey);
-        if (s) return JSON.parse(s);
+        if (s) return markStale(JSON.parse(s));
       }
       throw e;
     }

@@ -1,14 +1,15 @@
 import { NextRequest, NextResponse } from "next/server";
 import { auth } from "@/lib/auth";
-import { getAds, type MetaAd } from "@/lib/meta-api";
+import { getAds, isStaleResult, type MetaAd } from "@/lib/meta-api";
 import { getActiveOperationId } from "@/lib/operation";
-import { readSnapshotWithAge, saveListingSnapshot } from "@/lib/listing-sync";
+import { readSnapshotWithAge, saveListingSnapshot, behindParent } from "@/lib/listing-sync";
 import type { MetaAdSet } from "@/lib/meta-api";
 import { errorResponse } from "@/lib/api-error";
-import { serializeError, userLine } from "@/lib/meta-errors";
+import { MetaApiError, serializeError, userLine } from "@/lib/meta-errors";
 import { markMetaSource } from "@/lib/meta-calls";
 
-// Anuncios de una cuenta (o de un ad set). Misma política que /api/meta/campaigns.
+// Anuncios de una cuenta (o de un ad set). Misma política que /api/meta/campaigns, y
+// además se renuevan en vivo si la copia va atrasada respecto a ad sets o campañas.
 export async function GET(req: NextRequest) {
   const session = await auth();
   if (!session?.user) return NextResponse.json({ error: "No autorizado" }, { status: 401 });
@@ -41,20 +42,40 @@ export async function GET(req: NextRequest) {
     };
     // Una copia sin campaign_id ni lista de ad sets no sirve para filtrar por campaña: se pide a Meta.
     const canPick = !campaignId || !!campAdsets || (snap?.data.some((a) => a.campaign_id) ?? false);
-    if (snap?.fresh && !refresh && canPick) {
+    // Copia más vieja que la de ad sets o campañas: se renueva la lista completa de la cuenta.
+    const behind = snap?.fresh && !refresh && canPick && op ? await behindParent(op, accountId, "ads", "", snap.syncedAt) : null;
+    const staleSnap = (info: ReturnType<typeof serializeError>) => {
+      const title = behind?.title ?? info.title;
+      return NextResponse.json({
+        ads: pick(snap!.data), syncedAt: snap!.syncedAt, source: "db",
+        stale: true, staleReason: userLine({ ...info, title }), errorInfo: { ...info, title },
+      });
+    };
+    if (snap?.fresh && !refresh && canPick && !behind) {
       return NextResponse.json({ ads: pick(snap.data), syncedAt: snap.syncedAt, source: "db" });
     }
+    if (behind?.cooling) {
+      return staleSnap(serializeError(new MetaApiError({ code: 17, message: behind.cooling, endpoint: `GET act_${accountId}/ads` })));
+    }
+    const live = refresh || !!behind;
+    // Al renovar por atraso se pide la cuenta entera (es lo que se guarda) y se filtra aquí.
+    const whole = !!behind || (!adsetId && !campaignId);
+    let backup: MetaAd[] | null = null;
     try {
-      const ads = await getAds(accountId, adsetId ?? undefined, bmId, op, { force: refresh, campaignId: campaignId ?? undefined });
-      if (refresh && op && !adsetId && !campaignId) await saveListingSnapshot(op, accountId, "ads", "", ads);
-      return NextResponse.json({ ads, syncedAt: new Date(), source: "meta" });
+      const ads = whole
+        ? await getAds(accountId, undefined, bmId, op, { force: live })
+        : await getAds(accountId, adsetId ?? undefined, bmId, op, { force: live, campaignId: campaignId ?? undefined });
+      if (live && isStaleResult(ads)) {
+        backup = ads;
+        throw new MetaApiError({ code: 17, message: "Meta limitó la cuenta y no devolvió datos nuevos", endpoint: `GET act_${accountId}/ads` });
+      }
+      if (live && op && whole) await saveListingSnapshot(op, accountId, "ads", "", ads);
+      return NextResponse.json({ ads: whole ? pick(ads) : ads, syncedAt: new Date(), source: "meta" });
     } catch (e) {
-      if (!snap || !canPick) throw e;
       const info = serializeError(e);
-      return NextResponse.json({
-        ads: pick(snap.data), syncedAt: snap.syncedAt, source: "db",
-        stale: true, staleReason: userLine(info), errorInfo: info,
-      });
+      if (snap && canPick) return staleSnap(info);
+      if (!backup) throw e;
+      return NextResponse.json({ ads: whole ? pick(backup) : backup, syncedAt: null, source: "cache", stale: true, staleReason: userLine(info), errorInfo: info });
     }
   } catch (err) {
     return errorResponse(err, "ads");

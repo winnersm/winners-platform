@@ -10,9 +10,9 @@ import { markMetaSource } from "@/lib/meta-calls";
 
 // Campañas de una cuenta.
 //  - Normal: copia de DB (el servidor la renueva a las 5:30, 12:00 y 17:30); si es vieja, Meta en vivo.
-//  - refresh=true («Sincronizar con Meta»): Meta en vivo saltando cachés + re-sync de
-//    campañas, ad sets y sus métricas en segundo plano. Los anuncios no se tocan aquí:
-//    van en las pasadas programadas o desde su propia pestaña.
+//  - refresh=true («Sincronizar con Meta» de «Todas las cuentas», o tras duplicar): Meta en
+//    vivo saltando cachés + re-sync en segundo plano de campañas, ad sets, anuncios y sus
+//    métricas. Los tres niveles van juntos: si no, cada pestaña mostraría una hora distinta.
 // Si Meta falla y hay copia, se sirve la copia marcada como desactualizada.
 export async function GET(req: NextRequest) {
   const session = await auth();
@@ -38,7 +38,7 @@ export async function GET(req: NextRequest) {
         await invalidateAccountCaches(accountId);
         if (op && bmId) {
           try {
-            await syncQueue.add(JOB_TYPES.SYNC_LISTINGS_ACCOUNT, { operationId: op, accountId, bmId, scope: "light" }, {
+            await syncQueue.add(JOB_TYPES.SYNC_LISTINGS_ACCOUNT, { operationId: op, accountId, bmId, scope: "all" }, {
               jobId: `sync-acc-${op}-${accountId}-${Math.floor(Date.now() / 60_000)}`, // 1 por minuto y cuenta
               removeOnComplete: true, removeOnFail: true,
             });
