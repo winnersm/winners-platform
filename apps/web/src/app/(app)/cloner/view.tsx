@@ -23,6 +23,7 @@ import {
   AdsetsStep,
   type AdsetExtra, type AjusteAdset, type OpcionesEstructura,
 } from "./adsets";
+import { AvisoNoCopiables } from "./aviso-no-copiables";
 import { calcularPrevision } from "./prevision";
 import {
   LanguageEditor, ESTADO_VACIO, edicionesParaEnviar, resumenEditor,
@@ -413,6 +414,7 @@ export function ClonerView({ puedeEscribir }: { puedeEscribir: boolean }) {
             </span>
           </div>
         )}
+        {campana && <AvisoNoCopiables ads={campana.ads} />}
       </Paso>
 
       {/* ─── Paso 2 ─────────────────────────────────────────────────────── */}

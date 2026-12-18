@@ -15,6 +15,7 @@ import {
   Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
 } from "@/components/ui/select";
 import { aMoneda, alElegir, MARCADOR_PAGINA } from "../api";
+import { AvisoNoCopiables } from "../aviso-no-copiables";
 import { haceCuanto } from "./catalogo";
 import { Buscador, SelectorFanpage } from "./piezas";
 import { ocupadasPorOtros, type Destinos } from "./use-destinos";
@@ -138,6 +139,7 @@ export function PasoOrigen({ o, cuentas, sinDatos }: { o: Origen; cuentas: Cuent
           </span>
         </div>
       )}
+      {o.campana && <AvisoNoCopiables ads={o.campana.ads} />}
     </Paso>
   );
 }

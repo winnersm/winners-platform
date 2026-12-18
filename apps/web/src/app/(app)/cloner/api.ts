@@ -81,6 +81,8 @@ export interface AdDetalle {
   dinamico: boolean;
   bloques: BloqueIdioma[];
   assets: Record<string, number>;
+  /** Por qué no se puede copiar este anuncio; vacío si se puede. */
+  no_copiable?: string;
 }
 
 export interface CampanaDetalle {

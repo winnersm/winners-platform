@@ -37,7 +37,8 @@ guarda las cosas y quién le habla.
 src/
   api.py        servidor HTTP interno (era servidor.py)
   store.py      Postgres (era almacen.py + plantillas.py)
-  clonado.py    el motor. Sin cambios salvo los imports
+  clonado.py    el motor
+  publicaciones.py  rehace los anuncios hechos con una publicación existente
   idiomas.py    lectura y edición del contenido por idioma. Sin cambios
   campos.py     qué campos se piden y cuáles no se copian. Sin cambios
   fbapi.py      cliente del Graph API con reintentos. Sin cambios

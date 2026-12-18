@@ -15,7 +15,7 @@ from zoneinfo import ZoneInfo
 
 import requests
 
-from . import idiomas
+from . import idiomas, publicaciones
 from .campos import AD_FIELDS, ADSET_FIELDS, CAMPAIGN_FIELDS, TARGETING_ACCOUNT_BOUND
 from .fbapi import ApiError, Graph, norm_account
 
@@ -269,6 +269,7 @@ class Clonador:
         self.dst_pixel = cfg.get("DST_PIXEL_ID") or ""
         self.cache_img: Dict[str, str] = {}   # hash origen -> hash destino
         self.cache_vid: Dict[str, str] = {}   # video_id origen -> video_id destino
+        self.cache_post: Dict[str, Dict[str, Any]] = {}  # publicacion del origen ya leida
         self.cache_pbia: Dict[str, Optional[str]] = {}  # page_id -> cuenta IG de respaldo
         self.cache_token_pagina: Dict[str, Optional[Graph]] = {}  # page_id -> cliente de la pagina
         self.fallos: List[str] = []
@@ -385,6 +386,16 @@ class Clonador:
 
     # -- media -----------------------------------------------------------
 
+    def _subir_imagen(self, url: str, nombre: str) -> str:
+        """Descarga una imagen y la sube a la cuenta destino; devuelve su hash alli."""
+        binario = requests.get(url, timeout=120)
+        binario.raise_for_status()
+        subida = self.dst.post_files(
+            "{}/adimages".format(self.dst_account),
+            files={"source": (nombre, binario.content)},
+        )
+        return list((subida.get("images") or {}).values())[0]["hash"]
+
     def _mapear_imagen(self, hash_origen: str) -> Optional[str]:
         """Descarga la imagen de la cuenta origen y la sube a la destino."""
         if hash_origen in self.cache_img:
@@ -404,13 +415,7 @@ class Clonador:
                 self.cache_img[hash_origen] = "DRY_" + hash_origen[:8]
                 return self.cache_img[hash_origen]
 
-            binario = requests.get(url, timeout=120)
-            binario.raise_for_status()
-            subida = self.dst.post_files(
-                "{}/adimages".format(self.dst_account),
-                files={"source": (nombre, binario.content)},
-            )
-            nuevo = list((subida.get("images") or {}).values())[0]["hash"]
+            nuevo = self._subir_imagen(url, nombre)
             self.cache_img[hash_origen] = nuevo
             self.log("      imagen {}... -> {}...".format(hash_origen[:10], nuevo[:10]))
             return nuevo
@@ -574,7 +579,81 @@ class Clonador:
                 "respaldada por la pagina nueva ({})".format(cuenta))
         return cuenta
 
-    def _remapear_story_spec(self, spec: Dict[str, Any]) -> Dict[str, Any]:
+    def _spec_de_publicacion(self, post_id: str, creative: Dict[str, Any]) -> Dict[str, Any]:
+        """Rehace el anuncio a partir de la publicacion original, con medios propios.
+
+        Con `dry` se lee la publicacion igual, pero no se descarga ni sube nada.
+        """
+        page_id = post_id.split("_")[0]
+        # Las publicaciones solo las puede leer su pagina: con el token de
+        # anuncios Meta responde #10 (pide pages_read_engagement).
+        pagina = self._como_pagina(page_id, self.src)
+        if not pagina:
+            raise ApiError({"message": "el token de origen no tiene acceso a la pagina {}, asi "
+                                       "que no se puede leer la publicacion {} para "
+                                       "rehacerla".format(page_id, post_id)}, "creative")
+        if post_id not in self.cache_post:
+            self.cache_post[post_id] = pagina.get(post_id, fields=publicaciones.POST_FIELDS)
+
+        def subir_imagen(url: str, foto: str) -> str:
+            clave = "{}:{}".format(post_id, foto or url)
+            if clave in self.cache_img:
+                return self.cache_img[clave]
+            if self.dry:
+                return "DRY_IMAGEN"
+            if foto:
+                # La publicacion solo trae una vista previa de 720 px.
+                try:
+                    tamanos = pagina.get(foto, fields="images").get("images") or []
+                    url = (tamanos[0].get("source") if tamanos else "") or url
+                except ApiError:
+                    pass
+            try:
+                nuevo = self._subir_imagen(url, "imagen.jpg")
+            except (requests.RequestException, KeyError, IndexError) as e:
+                raise ApiError({"message": "no se pudo migrar la imagen de la publicacion "
+                                           "{}: {}".format(post_id, e)}, "creative")
+            self.cache_img[clave] = nuevo
+            self.log("      imagen de la publicacion -> {}...".format(nuevo[:10]))
+            return nuevo
+
+        def subir_video(video_id: str) -> str:
+            nuevo = self.videos_manuales.get(video_id) or self._mapear_video(video_id)
+            if not nuevo:
+                raise ApiError({"message": "no se pudo migrar el video {} de la "
+                                           "publicacion".format(video_id)}, "creative")
+            return nuevo
+
+        spec = publicaciones.spec_de_publicacion(
+            post_id, self.cache_post[post_id], creative, subir_imagen, subir_video)
+        if self.dst_page and self.dst_page != page_id and publicaciones.enlaces_a_la_pagina(
+                spec, page_id):
+            self.avisos_media.add(
+                "la publicacion {} enlaza a la pagina de origen y el anuncio copiado conserva "
+                "ese enlace: revisalo antes de activarlo".format(post_id))
+        return spec
+
+    def revisar_creative(self, creative: Dict[str, Any]) -> str:
+        """Por que no se podria copiar este creative; cadena vacia si se puede.
+
+        Solo lee de Meta. Es lo que permite avisar antes de clonar.
+        """
+        post_id = publicaciones.publicacion_a_rehacer(creative)
+        if not post_id:
+            if creative.get("asset_feed_spec") or creative.get("object_story_spec"):
+                return ""
+            return "Meta no devuelve el contenido del anuncio"
+        seco, self.dry = self.dry, True
+        try:
+            self._spec_de_publicacion(post_id, creative)
+            return ""
+        except ApiError as e:
+            return e.message
+        finally:
+            self.dry = seco
+
+    def _remapear_identidad(self, spec: Dict[str, Any]) -> Dict[str, Any]:
+        """Copia del spec con la pagina y la cuenta de Instagram del destino."""
         s = copy.deepcopy(spec)
         if self.dst_page:
             s["page_id"] = self.dst_page
@@ -592,6 +671,10 @@ class Clonador:
             pbia = self._pbia_de(self.dst_page)
             if pbia:
                 s["instagram_user_id"] = pbia
+        return s
+
+    def _remapear_story_spec(self, spec: Dict[str, Any]) -> Dict[str, Any]:
+        s = self._remapear_identidad(spec)
 
         link = s.get("link_data") or {}
         if link.get("image_hash"):
@@ -604,6 +687,14 @@ class Clonador:
                 nuevo = self._mapear_imagen(hijo["image_hash"])
                 if nuevo:
                     hijo["image_hash"] = nuevo
+
+        foto = s.get("photo_data") or {}
+        if foto.get("image_hash"):
+            nuevo = self._mapear_imagen(foto["image_hash"])
+            if not nuevo:
+                raise ApiError({"message": "no se pudo migrar la imagen del photo_data"}, "creative")
+            foto["image_hash"] = nuevo
+            foto.pop("url", None)     # la del origen; Meta la devuelve junto al hash
 
         video = s.get("video_data") or {}
         if video.get("video_id") in self.videos_manuales:
@@ -674,7 +765,7 @@ class Clonador:
 
     def _payload_creative(self, creative: Dict[str, Any], nombre_ad: str,
                           ad_id: str = "") -> Dict[str, Any]:
-        post_id = creative.get("effective_object_story_id") or creative.get("object_story_id")
+        post_id = publicaciones.publicacion_a_rehacer(creative)
         spec = creative.get("object_story_spec")
         afs = creative.get("asset_feed_spec")
         payload: Dict[str, Any] = {"name": self._nombre(creative.get("name") or nombre_ad)}
@@ -699,17 +790,18 @@ class Clonador:
             # asi que se recrea el feed completo.
             payload["asset_feed_spec"] = self._remapear_asset_feed(afs)
             payload["object_story_spec"] = self._remapear_story_spec(spec or {})
+        elif post_id:
+            # Anuncio hecho con una publicacion existente: se publica una copia en
+            # la pagina de destino. No se reutiliza la original (ver abajo).
+            self.log("      rehaciendo la publicacion {}".format(post_id))
+            payload["object_story_spec"] = self._remapear_identidad(
+                self._spec_de_publicacion(post_id, creative))
         elif spec:
             # Antes, con la misma pagina, aqui se reutilizaba el post publicado
             # (object_story_id) para conservar el social proof. Se quito: es el
             # vinculo mas fuerte de todos —los dos ads son literalmente el mismo
             # post— y un rechazo en el origen tumbaba tambien a la copia.
             payload["object_story_spec"] = self._remapear_story_spec(spec)
-        elif post_id:
-            raise ApiError({"message": "el ad solo tiene object_story_id (un post ya publicado, "
-                                       "sin spec que recrear) y ya no se reutilizan posts; hay "
-                                       "que publicar el post en la pagina de destino"},
-                           "creative")
         else:
             raise ApiError({"message": "creative sin spec reutilizable"}, "creative")
 
@@ -717,6 +809,10 @@ class Clonador:
                       "template_url_spec", "call_to_action_type", "authorization_category"):
             if creative.get(clave):
                 payload[clave] = creative[clave]
+        if post_id:
+            # Describe el boton de la publicacion original y es de solo lectura: si
+            # se envia, Meta responde #3. El boton ya va dentro del spec.
+            payload.pop("call_to_action_type", None)
 
         dof = self._limpiar_mejoras(payload.get("degrees_of_freedom_spec"), nombre_ad)
         if dof is None:
@@ -948,10 +1044,10 @@ class Clonador:
 
     def crear_adset(self, adset: Dict[str, Any], nueva_campana: str,
                     campana_con_cbo: bool, copia: int = 1, total: int = 1,
-                    nombre: str = "") -> Optional[str]:
+                    nombre: str = "", presupuesto: str = "") -> Optional[str]:
         payload = self._payload_adset(adset, nueva_campana, campana_con_cbo,
                                       quitar_audiencias=False, copia=copia, total=total,
-                                      nombre=nombre)
+                                      nombre=nombre, presupuesto=presupuesto)
         if self.dry:
             self.log("  [dry-run] adset: {}".format(self._resumen_adset(payload)))
             return "DRY_ADSET"
@@ -1019,9 +1115,12 @@ class Clonador:
         self.src_account = norm_account(camp.get("account_id", ""))
         # Para {PAGINA} cuando no se cambia de pagina: la del primer ad que la traiga.
         for ad in ads:
-            spec = (ad.get("creative") or {}).get("object_story_spec") or {}
-            if spec.get("page_id"):
-                self._page_origen = str(spec["page_id"])
+            creative = ad.get("creative") or {}
+            spec = creative.get("object_story_spec") or {}
+            post_id = publicaciones.publicacion_a_rehacer(creative) or ""
+            page_id = spec.get("page_id") or post_id.split("_")[0]
+            if page_id:
+                self._page_origen = str(page_id)
                 break
         # Con forzar_abo el presupuesto deja de estar en la campana, asi que los
         # adsets pasan a llevarlo (el payload del adset mira esta bandera).

@@ -34,7 +34,7 @@ from urllib.parse import parse_qs, urlparse
 
 import requests
 
-from . import clonado, idiomas, store
+from . import clonado, idiomas, publicaciones, store
 from .campos import AD_FIELDS, ADSET_FIELDS, CAMPAIGN_FIELDS
 from .fbapi import ApiError, Graph, avisar_esperas, norm_account
 
@@ -131,6 +131,30 @@ def api_campana(q, _b):
     return leer_campana(q.get("alias", [""])[0], q.get("id", [""])[0])
 
 
+def _revisor(g):
+    """Devuelve una función que dice por qué no se podría copiar un creative.
+
+    Solo los anuncios hechos con una publicación existente cuestan llamadas a
+    Meta (hay que leer la publicación), y cada publicación se mira una vez.
+    """
+    motor = clonado.Clonador({"DST_ACCOUNT_ID": "act_0"}, g, g, dry_run=True)
+    vistos: Dict[str, str] = {}
+
+    def revisar(creative: Dict[str, Any]) -> str:
+        post_id = publicaciones.publicacion_a_rehacer(creative)
+        if not post_id:
+            return motor.revisar_creative(creative)
+        if post_id not in vistos:
+            try:
+                vistos[post_id] = motor.revisar_creative(creative)
+            except Exception:                    # noqa: BLE001 — revisar no puede impedir leer
+                log.warning("No se pudo revisar la publicación %s", post_id, exc_info=True)
+                return ""
+        return vistos[post_id]
+
+    return revisar
+
+
 def leer_campana(alias: str, cid: str) -> Dict[str, Any]:
     g = graph_de(alias)
     camp = g.get(cid, fields=CAMPAIGN_FIELDS)
@@ -138,6 +162,7 @@ def leer_campana(alias: str, cid: str) -> Dict[str, Any]:
     ads = g.get_all("{}/ads".format(cid), fields=AD_FIELDS)
 
     mapa = locales(g)
+    revisar = _revisor(g)
     lista_ads = []
     for ad in ads:
         creative = ad.get("creative") or {}
@@ -151,6 +176,8 @@ def leer_campana(alias: str, cid: str) -> Dict[str, Any]:
             "dinamico": bool(afs),
             "bloques": idiomas.extraer(afs, mapa) if afs else [],
             "assets": idiomas.resumen(afs) if afs else {},
+            # Vacío si se puede copiar; si no, el motivo, para avisar antes de clonar.
+            "no_copiable": revisar(creative),
         })
 
     return {
@@ -390,6 +417,20 @@ def _extra_de(adsets_extra: List[Dict[str, Any]], cuenta: str) -> List[Dict[str,
     return salida
 
 
+def _sin_anuncios(resultados: List[Dict[str, Any]]) -> str:
+    """Motivo si la corrida no dejó ni un anuncio por culpa de fallos; si no, "".
+
+    Un trabajo así salía como «terminado» y parecía que la copia había ido bien.
+    """
+    if not resultados or any((r.get("creados") or {}).get("ads") for r in resultados):
+        return ""
+    for r in resultados:
+        motivo = r.get("error") or next(iter(r.get("fallos") or []), "")
+        if motivo:
+            return "No se copió ningún anuncio: {}".format(motivo)
+    return ""
+
+
 def _ejecutar_clonado(trabajo_id: str, body: Dict[str, Any]) -> None:
     def anota(texto: str) -> None:
         store.anotar(trabajo_id, texto)
@@ -422,6 +463,7 @@ def _ejecutar_clonado(trabajo_id: str, body: Dict[str, Any]) -> None:
                 anota("{} hueco(s) de vídeo rellenados".format(len(videos_manuales)))
 
         src = graph_de(alias_origen)
+        resultados: List[Dict[str, Any]] = []
 
         for destino in destinos:
             # Entre cuenta y cuenta es el único punto donde se puede parar sin
@@ -462,7 +504,8 @@ def _ejecutar_clonado(trabajo_id: str, body: Dict[str, Any]) -> None:
                 res = motor.ejecutar()
             except ApiError as e:
                 anota("ERROR en {}: {}".format(cuenta, e.message))
-                store.anadir_resultado(trabajo_id, {"cuenta": cuenta, "error": e.message})
+                resultados.append({"cuenta": cuenta, "error": e.message})
+                store.anadir_resultado(trabajo_id, resultados[-1])
                 continue
 
             if not dry:
@@ -481,15 +524,18 @@ def _ejecutar_clonado(trabajo_id: str, body: Dict[str, Any]) -> None:
                     "trabajo": trabajo_id,
                     "creado_por": usuario,
                 })
-            store.anadir_resultado(trabajo_id, {
+            resultados.append({
                 "cuenta": cuenta,
                 "alias": alias_destino,
                 "campana_destino": res.get("campana_id"),
                 "creados": res["creados"],
                 "fallos": res.get("fallos") or [],
             })
+            store.anadir_resultado(trabajo_id, resultados[-1])
 
-        store.cerrar_trabajo(trabajo_id, "done")
+        # En una simulación los contadores siempre son cero.
+        motivo = "" if dry else _sin_anuncios(resultados)
+        store.cerrar_trabajo(trabajo_id, "error" if motivo else "done", motivo)
     except Exception as e:                       # noqa: BLE001 — se reporta a la UI
         anota("ERROR: {}".format(e))
         anota(traceback.format_exc()[-800:])
