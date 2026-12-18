@@ -30,6 +30,8 @@ const schema = z.object({
   /** Número de la primera copia. El nombre lleva {numero} donde va la cifra. */
   startAt: z.number().int().min(0).max(1_000_000).default(1),
   bmId: z.string().optional(),
+  /** «keep»: los anuncios reutilizan el creative ID original. «new»: uno nuevo por anuncio y copia. */
+  creativeMode: z.enum(["keep", "new"]).default("keep"),
 });
 
 export async function POST(req: NextRequest) {
@@ -42,7 +44,7 @@ export async function POST(req: NextRequest) {
     return badRequest(`Datos inválidos: la cantidad debe estar entre 1 y ${DUPLICATE_LIMITS.copiesPerCampaign} copias por campaña`, parsed.error.flatten());
   }
 
-  const { accountId, status, count, startAt, bmId } = parsed.data;
+  const { accountId, status, count, startAt, bmId, creativeMode } = parsed.data;
   const items = parsed.data.items
     ?? (parsed.data.campaignId && parsed.data.name ? [{ campaignId: parsed.data.campaignId, name: parsed.data.name }] : []);
   if (items.length === 0) return badRequest("Elige al menos una campaña para duplicar");
@@ -69,7 +71,7 @@ export async function POST(req: NextRequest) {
         seq++;
         const jobName = renderCopyName(it.name, startAt + i);
         const data = {
-          campaignId: it.campaignId, accountId, name: jobName, baseName: copyBaseName(it.name), status, bmId, operationId,
+          campaignId: it.campaignId, accountId, name: jobName, baseName: copyBaseName(it.name), status, bmId, operationId, creativeMode,
           batchId, seq, total,
         };
         const dbJob = await prisma.metaJob.create({
@@ -88,7 +90,7 @@ export async function POST(req: NextRequest) {
         action: "DUPLICATE_CAMPAIGN",
         entityType: "Campaign",
         entityId: items[0].campaignId,
-        payload: { batchId, campaigns: items, status, count, total, jobIds },
+        payload: { batchId, campaigns: items, status, count, total, creativeMode, jobIds },
       },
     });
 

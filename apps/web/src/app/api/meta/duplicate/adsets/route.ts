@@ -13,6 +13,7 @@ const schema = z.object({
   accountId: z.string().min(1),
   count: z.number().int().min(1).max(MAX_CLONES).default(1),
   bmId: z.string().optional(),
+  creativeMode: z.enum(["keep", "new"]).default("keep"),
 });
 
 export async function POST(req: NextRequest) {
@@ -23,7 +24,7 @@ export async function POST(req: NextRequest) {
   const parsed = schema.safeParse(body);
   if (!parsed.success) return NextResponse.json({ error: "Datos inválidos" }, { status: 400 });
 
-  const { adsetIds, targetCampaignId, targetCampaignName, accountId, count, bmId } = parsed.data;
+  const { adsetIds, targetCampaignId, targetCampaignName, accountId, count, bmId, creativeMode } = parsed.data;
 
   const totalClones = adsetIds.length * count;
   if (totalClones > MAX_CLONES) {
@@ -38,7 +39,7 @@ export async function POST(req: NextRequest) {
     data: {
       type: JOB_TYPES.DUPLICATE_ADSET,
       status: "pending",
-      input: { adsetIds, targetCampaignId, targetCampaignName, accountId, bmId, count },
+      input: { adsetIds, targetCampaignId, targetCampaignName, accountId, bmId, count, creativeMode },
       logs: [],
       createdBy: session.user.id,
     },
@@ -46,7 +47,7 @@ export async function POST(req: NextRequest) {
 
   await duplicationsQueue.add(
     JOB_TYPES.DUPLICATE_ADSET,
-    { jobId: dbJob.id, adsetIds, targetCampaignId, accountId, bmId, count },
+    { jobId: dbJob.id, adsetIds, targetCampaignId, accountId, bmId, count, creativeMode },
     { attempts: 1 }
   );
 
@@ -57,7 +58,7 @@ export async function POST(req: NextRequest) {
       action: "DUPLICATE_ADSETS",
       entityType: "AdSet",
       entityId: targetCampaignId,
-      payload: { adsetIds, targetCampaignId, accountId, count, totalClones, jobId: dbJob.id },
+      payload: { adsetIds, targetCampaignId, accountId, count, totalClones, creativeMode, jobId: dbJob.id },
     },
   });
 

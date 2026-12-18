@@ -17,6 +17,7 @@ import { Badge } from "@/components/ui/badge";
 import { ErrorDetails, errorInfoOf, type ErrorInfo } from "@/components/error-details";
 import { DUPLICATE_LIMITS } from "@/lib/duplicate-limits";
 import { buildCopyTemplate, hasNumberToken, renderCopyName } from "@/lib/copy-name";
+import { CreativeModeField, type CreativeMode } from "@/components/creative-mode-field";
 
 interface Campaign {
   id: string; name: string; status: string; is_cbo: boolean;
@@ -50,6 +51,7 @@ export function DuplicateCampaignModal({ campaigns, accountId, bmId, currency, o
   const [startRaw, setStartRaw] = useState("1");
   const [status, setStatus] = useState<"ACTIVE" | "PAUSED">("PAUSED");
   const [countRaw, setCountRaw] = useState("1");
+  const [creativeMode, setCreativeMode] = useState<CreativeMode>("keep");
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<ErrorInfo | null>(null);
 
@@ -109,7 +111,7 @@ export function DuplicateCampaignModal({ campaigns, accountId, bmId, currency, o
         const res = await fetch("/api/meta/duplicate/campaign", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ items: g.items, accountId: acc, bmId: g.bmId, status, count, startAt: numbered ? startAt : 1 }),
+          body: JSON.stringify({ items: g.items, accountId: acc, bmId: g.bmId, status, count, startAt: numbered ? startAt : 1, creativeMode }),
         });
         const json = await res.json().catch(() => ({}));
         if (!res.ok) {
@@ -224,6 +226,8 @@ export function DuplicateCampaignModal({ campaigns, accountId, bmId, currency, o
             </div>
           </div>
           {countError && <p className="text-xs text-destructive -mt-2">{countError}</p>}
+
+          <CreativeModeField value={creativeMode} onChange={setCreativeMode} />
 
           <div className="rounded-md bg-muted/50 p-3 text-xs text-muted-foreground space-y-1">
             <p className="font-medium text-foreground flex items-center gap-1">

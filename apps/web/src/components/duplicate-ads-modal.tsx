@@ -13,6 +13,7 @@ import {
 import {
   Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
 } from "@/components/ui/select";
+import { CreativeModeField, type CreativeMode } from "@/components/creative-mode-field";
 
 interface Ad { name: string; creativeId: string; }
 interface Campaign { id: string; name: string; status: string; }
@@ -35,6 +36,7 @@ export function DuplicateAdsModal({ selectedAds, accountId, bmId, onClose, onSuc
   const [loadingAdsets, setLoadingAdsets] = useState(false);
   // Texto libre mientras se escribe; se ajusta al rango solo al salir del campo.
   const [countText, setCountText] = useState("1");
+  const [creativeMode, setCreativeMode] = useState<CreativeMode>("keep");
   const [saving, setSaving] = useState(false);
   const count = Math.max(1, Math.min(20, parseInt(countText) || 1));
 
@@ -82,7 +84,7 @@ export function DuplicateAdsModal({ selectedAds, accountId, bmId, onClose, onSuc
         targetAdsetId,
         targetAdsetName: adsets.find(a => a.id === targetAdsetId)?.name,
         targetCampaignName: campaigns.find(c => c.id === targetCampaignId)?.name,
-        accountId, bmId, count,
+        accountId, bmId, count, creativeMode,
       }),
     });
     const json = await res.json();
@@ -178,6 +180,8 @@ export function DuplicateAdsModal({ selectedAds, accountId, bmId, onClose, onSuc
               className="w-24"
             />
           </div>
+
+          <CreativeModeField value={creativeMode} onChange={setCreativeMode} />
 
           <div className="rounded-md bg-muted/50 p-3 text-xs text-muted-foreground space-y-1">
             <p className="font-medium text-foreground flex items-center gap-1"><Briefcase className="h-3 w-3" /> Trabajo en cola</p>

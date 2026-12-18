@@ -232,7 +232,12 @@ Reintentos de esta fase:
 
 ### Fase 4: crear los anuncios
 
-Cada anuncio nuevo reutiliza el `creative_id` del original, por lo que conserva la publicación y la prueba social. Se crean en batches de 2:
+La petición lleva `creativeMode` (también las de duplicar ad sets y anuncios):
+
+- `keep` (por defecto): cada anuncio nuevo reutiliza el `creative_id` del original, por lo que conserva la publicación y la prueba social.
+- `new`: justo antes de crear cada anuncio se crea un creativo nuevo (`POST act_{cuenta}/adcreatives`, en batches de 2) con el contenido del original: `object_story_spec`, `asset_feed_spec`, `url_tags`, etc. Si el original solo tiene una publicación existente (`object_story_id`), el creativo nuevo apunta a esa publicación. Cada anuncio de cada copia recibe su propio `creative_id`: 50 copias son 50 creative IDs distintos. La lectura del creativo original se guarda en Redis (`meta:dup-creative:<creativeId>`, 30 minutos) para que la tanda no la repita. Al reanudar, solo se crean creativos para los anuncios que aún faltan. Un creativo que no se pudo crear queda como incidencia con `step: "creative"` y su anuncio no se crea.
+
+Se crean en batches de 2:
 
 ```
 POST https://graph.facebook.com/v21.0/

@@ -69,7 +69,7 @@ export function fmtDate(iso: string): string {
 }
 
 interface Issue { step: string; name: string; sourceId?: string; error: ErrorInfo }
-const STEP_LABEL: Record<string, string> = { campaign: "Campaña", adset: "Ad set", ad: "Anuncio", status: "Estado" };
+const STEP_LABEL: Record<string, string> = { campaign: "Campaña", adset: "Ad set", ad: "Anuncio", creative: "Creativo", status: "Estado" };
 
 function issuesOf(job: Job): Issue[] {
   const v = job.output?.issues;

@@ -178,11 +178,12 @@ async function runJob(bullJob: BullJob, jobId: string, logs: LogEntry[], token?:
   try {
     switch (bullJob.name) {
       case "DUPLICATE_CAMPAIGN": {
-        const { campaignId, accountId, name, status, bmId, operationId } = bullJob.data;
+        const { campaignId, accountId, name, status, bmId, operationId, creativeMode } = bullJob.data;
         const resumeCampaignId = typeof prevOutput.newCampaignId === "string" ? prevOutput.newCampaignId : undefined;
         const result = await duplicateCampaign(campaignId, accountId, name, status, bmId, cb, checkCancelled, {
           resumeCampaignId,
           operationId,
+          creativeMode,
           // Punto de control: en cuanto existe la copia se guarda, para reanudar sin duplicar.
           onCheckpoint: async ({ newCampaignId }) => {
             await prisma.metaJob.update({
@@ -199,8 +200,8 @@ async function runJob(bullJob: BullJob, jobId: string, logs: LogEntry[], token?:
       }
 
       case "DUPLICATE_ADSET": {
-        const { adsetIds, targetCampaignId, accountId, bmId, count } = bullJob.data;
-        const result = await duplicateAdsets(adsetIds, targetCampaignId, accountId, bmId, cb, count ?? 1, checkCancelled);
+        const { adsetIds, targetCampaignId, accountId, bmId, count, creativeMode } = bullJob.data;
+        const result = await duplicateAdsets(adsetIds, targetCampaignId, accountId, bmId, cb, count ?? 1, checkCancelled, creativeMode);
         await prisma.metaJob.update({
           where: { id: jobId },
           data: { status: "completed", progress: 100, output: JSON.parse(JSON.stringify(result)), logs },
@@ -209,8 +210,8 @@ async function runJob(bullJob: BullJob, jobId: string, logs: LogEntry[], token?:
       }
 
       case "DUPLICATE_AD": {
-        const { ads, targetAdsetId, accountId, bmId } = bullJob.data;
-        const result = await duplicateAds(ads, targetAdsetId, accountId, bmId, cb, checkCancelled);
+        const { ads, targetAdsetId, accountId, bmId, creativeMode } = bullJob.data;
+        const result = await duplicateAds(ads, targetAdsetId, accountId, bmId, cb, checkCancelled, creativeMode);
         await prisma.metaJob.update({
           where: { id: jobId },
           data: { status: "completed", progress: 100, output: JSON.parse(JSON.stringify(result)), logs },

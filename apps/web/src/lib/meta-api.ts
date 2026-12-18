@@ -466,7 +466,11 @@ async function createAdBracket(
 // Espera antes del GET de verificación tras el 1er fallo de propagación (usado por createAdBracket).
 const AD_VERIFY_DELAY_MS = 30000;
 
-interface AdToCreate { newId: string; name: string; creativeId: string; status: "ACTIVE" | "PAUSED" }
+interface AdToCreate {
+  newId: string; name: string; creativeId: string; status: "ACTIVE" | "PAUSED";
+  /** Con creativo nuevo: `creativeId` ya es el creado para este anuncio (no volver a crearlo). */
+  fresh?: boolean;
+}
 
 // ¿El error de crear ad es transitorio (reintenta) o real (se descarta)?
 function isTransientAdError(code: number | undefined, subcode: number | undefined, httpCode: number): boolean {
@@ -519,7 +523,7 @@ async function createAdsBatched(
   progFrom: number,
   progTo: number,
   checkCancelled?: () => Promise<void>,
-  opts: { dedupFirst?: boolean; issues?: DuplicateIssue[]; stopOnRateLimit?: boolean } = {}
+  opts: { dedupFirst?: boolean; issues?: DuplicateIssue[]; stopOnRateLimit?: boolean; creativeMode?: CreativeMode } = {}
 ): Promise<{ adsOk: number; failed: AdToCreate[] }> {
   const total = items.length;
   let adsOk = 0;
@@ -582,6 +586,18 @@ async function createAdsBatched(
       if (pending.length === 0) break;
     }
 
+    // Creativo nuevo: se crea justo antes del anuncio y solo para los que aún no existen
+    // (tras la deduplicación), así una reanudación no deja creativos sueltos de más.
+    if (opts.creativeMode === "new") {
+      const needs = pending.filter((it) => !it.fresh);
+      if (needs.length) {
+        await cb(progFrom, `Creando ${needs.length} creativo${needs.length > 1 ? "s" : ""} nuevo${needs.length > 1 ? "s" : ""}...`);
+        const dropped = await createFreshCreatives(accountId, token, needs, opts);
+        if (dropped.size) pending = pending.filter((it) => !dropped.has(it));
+      }
+      if (pending.length === 0) break;
+    }
+
     // Batch POST de creación: ads de a AD_BATCH_SIZE (2) por llamada, no todos juntos.
     const nextPending: AdToCreate[] = [];
     for (const group of chunk(pending, AD_BATCH_SIZE)) {
@@ -635,6 +651,179 @@ async function createAdsBatched(
     });
   }
   return { adsOk, failed: pending };
+}
+
+// ─── Creative ID: mantener o crear uno nuevo por copia ───────────────────────
+// «keep»: el anuncio copiado reutiliza el creative_id original (misma publicación, conserva
+// la prueba social). «new»: cada anuncio de cada copia recibe un creativo propio, recreado
+// con el contenido del original (textos, medios, URL, parámetros): 50 copias = 50 creative IDs.
+export type CreativeMode = "keep" | "new";
+
+const CREATIVE_GET_FIELDS = "name,object_story_id,effective_object_story_id,object_story_spec,asset_feed_spec," +
+  "url_tags,degrees_of_freedom_spec,contextual_multi_ads,template_url_spec,call_to_action_type,authorization_category";
+const CREATIVE_TEMPLATE_TTL = 1800; // la tanda entera reutiliza la lectura del creativo original
+const CREATIVE_BATCH_SIZE = 2;
+const CREATIVE_MAX_ROUNDS = 4;
+
+/** Los adlabels llevan id; Meta los reasocia por nombre, así que se envía solo el nombre. */
+function stripLabelIds(node: unknown, parentKey = ""): unknown {
+  const isLabel = parentKey === "adlabels" || parentKey.endsWith("_label");
+  if (Array.isArray(node)) return node.map((x) => stripLabelIds(x, parentKey));
+  if (node && typeof node === "object") {
+    return Object.fromEntries(Object.entries(node as Record<string, unknown>)
+      .filter(([k]) => !(isLabel && k === "id"))
+      .map(([k, v]) => [k, stripLabelIds(v, k)]));
+  }
+  return node;
+}
+
+/**
+ * Payload para `POST act_X/adcreatives` a partir del creativo original (misma cuenta: los
+ * hashes de imagen y los video_id siguen valiendo). Mismas reglas que el clonador.
+ */
+function buildCreativePayload(c: Record<string, unknown>): Record<string, string> {
+  const p: Record<string, unknown> = {};
+  const afs = c.asset_feed_spec as Record<string, unknown> | undefined;
+  const spec = c.object_story_spec as Record<string, unknown> | undefined;
+  const postId = (c.effective_object_story_id ?? c.object_story_id) as string | undefined;
+  if (afs) {
+    // Creativo dinámico: se recrea el feed completo (el post publicado es solo una variante).
+    const a = stripLabelIds(afs) as Record<string, unknown>;
+    for (const k of ["reasons_to_shop", "shops_bundle", "additional_data"]) delete a[k]; // solo lectura
+    for (const v of (a.videos as Array<Record<string, unknown>> | undefined) ?? []) delete v.thumbnail_url;
+    p.asset_feed_spec = a;
+    if (spec) p.object_story_spec = spec;
+  } else if (spec) {
+    p.object_story_spec = spec;
+  } else if (postId) {
+    // Anuncio hecho con una publicación existente: creativo nuevo sobre esa misma publicación.
+    p.object_story_id = postId;
+  } else {
+    throw new MetaApiError({ endpoint: "GET creative", message: "El creativo original no tiene contenido que se pueda recrear" });
+  }
+  for (const k of ["url_tags", "contextual_multi_ads", "template_url_spec", "call_to_action_type", "authorization_category"]) {
+    if (c[k]) p[k] = c[k];
+  }
+  // Meta ya no acepta `standard_enhancements` al crear («has been deprecated»): se quita.
+  const dof = c.degrees_of_freedom_spec as { creative_features_spec?: Record<string, unknown> } | undefined;
+  if (dof) {
+    const d = JSON.parse(JSON.stringify(dof)) as { creative_features_spec?: Record<string, unknown> };
+    if (d.creative_features_spec) {
+      delete d.creative_features_spec.standard_enhancements;
+      if (Object.keys(d.creative_features_spec).length === 0) delete d.creative_features_spec;
+    }
+    if (Object.keys(d).length) p.degrees_of_freedom_spec = d;
+  }
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries(p)) out[k] = typeof v === "object" ? JSON.stringify(v) : String(v);
+  return out;
+}
+
+/** Lee los creativos originales (una vez por tanda, en Redis) y devuelve su payload o el error. */
+async function getCreativeTemplates(
+  creativeIds: string[], token: string, stopOnRateLimit: boolean,
+): Promise<Map<string, Record<string, string> | MetaApiError>> {
+  const out = new Map<string, Record<string, string> | MetaApiError>();
+  const missing: string[] = [];
+  for (const id of creativeIds) {
+    const cached = await redis.get(`meta:dup-creative:${id}`).catch(() => null);
+    if (cached) out.set(id, JSON.parse(cached) as Record<string, string>);
+    else missing.push(id);
+  }
+  for (const group of chunk(missing, BATCH_MAX)) {
+    const results = await metaBatch(token, group.map((id) => ({
+      method: "GET" as const, relative_url: `${id}?fields=${encodeURIComponent(CREATIVE_GET_FIELDS)}`,
+    })));
+    for (const [i, r] of results.entries()) {
+      const id = group[i];
+      const body = r.body as Record<string, unknown> | null;
+      if (r.code !== 200 || !body || body.error) {
+        const err = batchError(r, `GET ${id}`);
+        if (stopOnRateLimit && isRateLimitKind(err.kind)) throw err;
+        out.set(id, err);
+        continue;
+      }
+      try {
+        const payload = buildCreativePayload(body);
+        out.set(id, payload);
+        await redis.setex(`meta:dup-creative:${id}`, CREATIVE_TEMPLATE_TTL, JSON.stringify(payload)).catch(() => {});
+      } catch (e) {
+        out.set(id, e instanceof MetaApiError ? e : new MetaApiError({ endpoint: `GET ${id}`, message: String(e) }));
+      }
+    }
+  }
+  return out;
+}
+
+/**
+ * Crea un creativo nuevo para cada anuncio (en lotes de 2) y le asigna su `creativeId`.
+ * Devuelve los que no se pudieron crear: quedan como incidencia y su anuncio no se crea.
+ */
+async function createFreshCreatives(
+  accountId: string, token: string, items: AdToCreate[],
+  opts: { issues?: DuplicateIssue[]; stopOnRateLimit?: boolean },
+): Promise<Set<AdToCreate>> {
+  const dropped = new Set<AdToCreate>();
+  const templates = await getCreativeTemplates([...new Set(items.map((it) => it.creativeId))], token, !!opts.stopOnRateLimit);
+  const fail = (it: AdToCreate, err: MetaApiError) => {
+    dropped.add(it);
+    opts.issues?.push({ step: "creative", name: it.name, sourceId: it.creativeId, error: err.toJSON() });
+  };
+
+  let pending: AdToCreate[] = [];
+  for (const it of items) {
+    const t = templates.get(it.creativeId);
+    if (!t || t instanceof MetaApiError) fail(it, t ?? new MetaApiError({ endpoint: `GET ${it.creativeId}`, message: "No se pudo leer el creativo original" }));
+    else pending.push(it);
+  }
+
+  const lastError = new Map<AdToCreate, MetaApiError>();
+  for (let round = 0; round < CREATIVE_MAX_ROUNDS && pending.length > 0; round++) {
+    if (round > 0) await sleep(5000 * round);
+    const next: AdToCreate[] = [];
+    for (const group of chunk(pending, CREATIVE_BATCH_SIZE)) {
+      let results: BatchRes[];
+      try {
+        results = await metaBatch(token, group.map((it) => {
+          const f = new URLSearchParams(templates.get(it.creativeId) as Record<string, string>);
+          f.set("name", it.name);
+          return { method: "POST" as const, relative_url: `act_${accountId}/adcreatives`, body: f.toString() };
+        }));
+      } catch (e) {
+        if (e instanceof MetaApiError && (!e.retryable || (opts.stopOnRateLimit && isRateLimitKind(e.kind)))) throw e;
+        for (const it of group) if (e instanceof MetaApiError) lastError.set(it, e);
+        next.push(...group);
+        continue;
+      }
+      results.forEach((r, i) => {
+        const it = group[i];
+        const body = r.body as { id?: string; error?: MetaAdError } | null;
+        if (r.code === 200 && body?.id) {
+          console.log(`[creative] nuevo ${body.id} (original ${it.creativeId}) | "${it.name}"`);
+          it.creativeId = body.id;
+          it.fresh = true;
+          return;
+        }
+        const err = batchError(r, `POST act_${accountId}/adcreatives`);
+        if (opts.stopOnRateLimit && isRateLimitKind(err.kind)) throw err;
+        if (isFatalAdError(body?.error?.code, body?.error?.error_subcode)) {
+          throw new FatalAdError(humanizeMetaError(body?.error), err);
+        }
+        if (err.retryable || isTransientAdError(body?.error?.code, body?.error?.error_subcode, r.code)) {
+          lastError.set(it, err);
+          next.push(it);
+        } else {
+          console.error(`[creative] ❌ no se pudo crear (original ${it.creativeId}): ${JSON.stringify(err.detail)}`);
+          fail(it, err);
+        }
+      });
+    }
+    pending = next;
+  }
+  for (const it of pending) {
+    fail(it, lastError.get(it) ?? new MetaApiError({ endpoint: `POST act_${accountId}/adcreatives`, message: `No se pudo crear tras ${CREATIVE_MAX_ROUNDS} intentos` }));
+  }
+  return dropped;
 }
 
 // ─── Exports ──────────────────────────────────────────────────────────────────
@@ -1297,7 +1486,7 @@ async function createAdsetsFromScratch(
 
 /** Algo que no salió en una duplicación: qué elemento, en qué paso y el error explicado. */
 export interface DuplicateIssue {
-  step: "campaign" | "adset" | "ad" | "status";
+  step: "campaign" | "adset" | "ad" | "creative" | "status";
   name: string;
   sourceId?: string;
   error: SerializedError;
@@ -1349,6 +1538,8 @@ export interface DuplicateCampaignOpts {
   /** Se llama en cuanto existe la copia, para guardarla y poder reanudar. */
   onCheckpoint?: (data: { newCampaignId: string }) => Promise<void>;
   operationId?: string;
+  /** «new»: cada anuncio de la copia lleva un creativo nuevo (creative ID propio). */
+  creativeMode?: CreativeMode;
 }
 
 export async function duplicateCampaign(
@@ -1435,11 +1626,12 @@ export async function duplicateCampaign(
   console.log(`[duplicate] ${adsetsOk}/${specs.length} adsets listos (from scratch${resumed ? ", reanudado" : ""})`);
   if (checkCancelled) await checkCancelled();
 
-  // Fase 4: Crear ads (de a 2, reusan el creative ORIGINAL de cada adset).
+  // Fase 4: Crear ads (de a 2). Reusan el creative ORIGINAL de cada adset, o uno nuevo
+  // por anuncio si se pidió cambiar el creative ID.
   await cb(55, "Creando ads (de a 2)...");
   const adItems = toAdItems(createdAdsets);
   const { adsOk, failed } = await createAdsBatched(accountId, token, adItems, cb, 55, 96, checkCancelled, {
-    dedupFirst: resumed, issues, stopOnRateLimit: true,
+    dedupFirst: resumed, issues, stopOnRateLimit: true, creativeMode: opts.creativeMode,
   });
   console.log(`[duplicate] FIN | ${adsetsOk} adsets, ${adsOk}/${adItems.length} ads | ${failed.length} fallidos`);
 
@@ -1470,7 +1662,8 @@ export async function duplicateAdsets(
   bmId?: string,
   onProgress?: ProgressCallback,
   count: number = 1,
-  checkCancelled?: () => Promise<void>
+  checkCancelled?: () => Promise<void>,
+  creativeMode: CreativeMode = "keep",
 ): Promise<{ adsetsCount: number; adsCount: number; issues?: DuplicateIssue[] }> {
   const cb = onProgress ?? noop;
   const { token } = await getActiveToken(bmId);
@@ -1497,11 +1690,11 @@ export async function duplicateAdsets(
   }
   console.log(`[duplicateAdsets] ${createdAdsets.length}/${total} adsets creados (from scratch)`);
 
-  // Fase 3: Crear ads (de a 2, reusan el creative ORIGINAL de cada adset) — sin cambios.
+  // Fase 3: Crear ads (de a 2). Reusan el creative ORIGINAL o uno nuevo por anuncio (creativeMode).
   if (checkCancelled) await checkCancelled();
   await cb(55, "Creando ads (de a 2)...");
   const adItems = toAdItems(createdAdsets);
-  const { adsOk, failed } = await createAdsBatched(accountId, token, adItems, cb, 55, 99, checkCancelled, { issues });
+  const { adsOk, failed } = await createAdsBatched(accountId, token, adItems, cb, 55, 99, checkCancelled, { issues, creativeMode });
   console.log(`[duplicateAdsets] FIN: ${createdAdsets.length} adsets, ${adsOk}/${adItems.length} ads | ${failed.length} fallidos`);
 
   await cb(100, `Completado: ${createdAdsets.length} adsets, ${adsOk}/${adItems.length} ads`);
@@ -1514,8 +1707,9 @@ export async function duplicateAds(
   accountId: string,
   bmId?: string,
   onProgress?: ProgressCallback,
-  checkCancelled?: () => Promise<void>
-): Promise<{ adsCount: number }> {
+  checkCancelled?: () => Promise<void>,
+  creativeMode: CreativeMode = "keep",
+): Promise<{ adsCount: number; issues?: DuplicateIssue[] }> {
   const cb = onProgress ?? noop;
   const { token } = await getActiveToken(bmId);
   const delay = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
@@ -1534,6 +1728,17 @@ export async function duplicateAds(
   if (adsetWasPaused || campaignWasPaused) {
     await setEntityStatus(targetAdsetId, token, "ACTIVE");
     await delay(2000);
+  }
+
+  // Creative ID nuevo: un creativo propio para cada anuncio de este trabajo (cada «vez» es
+  // un trabajo distinto, así que ninguna copia comparte creative ID con otra).
+  const issues: DuplicateIssue[] = [];
+  if (creativeMode === "new") {
+    await cb(12, `Creando ${ads.length} creativo${ads.length > 1 ? "s" : ""} nuevo${ads.length > 1 ? "s" : ""}...`);
+    const items: AdToCreate[] = ads.map((a) => ({ newId: targetAdsetId, name: a.name, creativeId: a.creativeId, status: "ACTIVE" }));
+    const dropped = await createFreshCreatives(accountId, token, items, { issues });
+    ads = items.filter((it) => !dropped.has(it)).map((it) => ({ name: it.name, creativeId: it.creativeId }));
+    if (checkCancelled) await checkCancelled();
   }
 
   // Crear todos los ads en paralelo
@@ -1575,6 +1780,6 @@ export async function duplicateAds(
     await setEntityStatus(campaignId, token, "PAUSED");
   }
 
-  await cb(100, `Completado: ${adsOk}/${ads.length} ads creados`);
-  return { adsCount: adsOk };
+  await cb(100, `Completado: ${adsOk}/${ads.length} ads creados${issues.length ? ` (${issues.length} creativo(s) sin crear)` : ""}`);
+  return { adsCount: adsOk, ...(issues.length ? { issues } : {}) };
 }

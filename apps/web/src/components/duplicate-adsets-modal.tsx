@@ -13,6 +13,7 @@ import {
 import {
   Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
 } from "@/components/ui/select";
+import { CreativeModeField, type CreativeMode } from "@/components/creative-mode-field";
 
 interface AdSet { id: string; name: string; campaign_id?: string; }
 interface Campaign { id: string; name: string; status: string; }
@@ -32,6 +33,7 @@ export function DuplicateAdsetsModal({ selectedAdsets, accountId, bmId, onClose,
   const [targetCampaignId, setTargetCampaignId] = useState<string>(selectedAdsets[0]?.campaign_id ?? "");
   // Texto libre mientras se escribe; se ajusta al rango solo al salir del campo.
   const [countText, setCountText] = useState("1");
+  const [creativeMode, setCreativeMode] = useState<CreativeMode>("keep");
   const [saving, setSaving] = useState(false);
 
   const MAX_CLONES = 50;
@@ -70,7 +72,7 @@ export function DuplicateAdsetsModal({ selectedAdsets, accountId, bmId, onClose,
         adsetIds: selectedAdsets.map(a => a.id),
         targetCampaignId,
         targetCampaignName: campaigns.find(c => c.id === targetCampaignId)?.name,
-        accountId, bmId, count,
+        accountId, bmId, count, creativeMode,
       }),
     });
     const json = await res.json();
@@ -150,6 +152,8 @@ export function DuplicateAdsetsModal({ selectedAdsets, accountId, bmId, onClose,
               Se crearán <span className="font-medium text-foreground">{totalClones}</span> adset{totalClones > 1 ? "s" : ""} en la campaña destino (máx 50). Todo en un solo trabajo.
             </p>
           </div>
+
+          <CreativeModeField value={creativeMode} onChange={setCreativeMode} />
 
           <div className="rounded-md bg-muted/50 p-3 text-xs text-muted-foreground space-y-1">
             <p className="font-medium text-foreground flex items-center gap-1"><Briefcase className="h-3 w-3" /> Trabajo en cola</p>
