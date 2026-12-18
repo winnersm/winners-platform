@@ -815,7 +815,10 @@ function buildCreativePayload(c: Raw, mode: CreativeMode, post?: Raw): Record<st
   } else {
     throw new MetaApiError({ endpoint: "GET creative", message: "El creativo original no tiene contenido que se pueda recrear" });
   }
-  for (const k of ["url_tags", "contextual_multi_ads", "template_url_spec", "call_to_action_type", "authorization_category"]) {
+  // `call_to_action_type` arriba es solo lectura (describe el botón de la publicación): si
+  // se envía, Meta responde #3 «Application does not have the capability…». El botón ya va
+  // en la publicación o en el spec.
+  for (const k of ["url_tags", "contextual_multi_ads", "template_url_spec", "authorization_category"]) {
     if (c[k]) p[k] = c[k];
   }
   // Meta ya no acepta `standard_enhancements` al crear («has been deprecated»): se quita.
@@ -838,7 +841,7 @@ async function getCreativeTemplates(
   creativeIds: string[], token: string, mode: CreativeMode, stopOnRateLimit: boolean,
 ): Promise<Map<string, Record<string, string> | MetaApiError>> {
   const out = new Map<string, Record<string, string> | MetaApiError>();
-  const cacheKey = (id: string) => `meta:dup-creative:${mode}:${id}`;
+  const cacheKey = (id: string) => `meta:dup-creative:v2:${mode}:${id}`;
   const missing: string[] = [];
   for (const id of creativeIds) {
     const cached = await redis.get(cacheKey(id)).catch(() => null);
@@ -920,6 +923,38 @@ async function getCreativeTemplates(
   return out;
 }
 
+// Meta reutiliza el creativo si en pocos minutos se le pide otro con el mismo contenido
+// (el nombre y los adlabels no cuentan): 2 copias de una tanda saldrían con el mismo
+// creative ID y, con publicación nueva, con el mismo post ID. Cada creativo lleva una
+// variante única en degrees_of_freedom_spec que no cambia nada: las funciones en OPT_OUT
+// que se quitan de la lista siguen en OPT_OUT (valor por defecto al crear por API), y las
+// que se añaden van en OPT_OUT.
+const DOF_VARIANT_KEYS = [
+  "image_touchups", "image_brightness_and_contrast", "text_optimizations", "inline_comment", "image_templates",
+  "adapt_to_placement", "add_text_overlay", "enhance_cta", "image_uncrop", "video_auto_crop", "audio",
+  "image_animation", "description_automation", "media_type_automation", "text_translation", "image_enhancement",
+];
+
+/** Número de variante, único en todo el sistema (contador en Redis). */
+async function nextCreativeVariant(): Promise<number> {
+  const n = await redis.incr("meta:dup-creative-seq").catch(() => null);
+  return n ?? 1 + Math.floor(Math.random() * 1_000_000);
+}
+
+/** El payload con la variante `n` (≥ 1): los bits de `n` eligen qué entradas OPT_OUT quitar o añadir. */
+function withCreativeVariant(payload: Record<string, string>, n: number): Record<string, string> {
+  const dof = (payload.degrees_of_freedom_spec ? JSON.parse(payload.degrees_of_freedom_spec) : {}) as { creative_features_spec?: Record<string, { enroll_status?: string }> };
+  const cfs = { ...(dof.creative_features_spec ?? {}) };
+  const optOut = Object.keys(cfs).filter((k) => cfs[k]?.enroll_status === "OPT_OUT").sort();
+  const bits = (list: string[]) => list.filter((_, i) => i < 52 && Math.floor(n / 2 ** i) % 2 === 1);
+  if (optOut.length >= 12) {
+    for (const k of bits(optOut)) delete cfs[k];
+  } else {
+    for (const k of bits(DOF_VARIANT_KEYS.filter((k) => !(k in cfs)))) cfs[k] = { enroll_status: "OPT_OUT" };
+  }
+  return { ...payload, degrees_of_freedom_spec: JSON.stringify({ ...dof, creative_features_spec: cfs }) };
+}
+
 /**
  * Crea un creativo nuevo para cada anuncio (en lotes de 2) y le asigna su `creativeId`.
  * Devuelve los que no se pudieron crear: quedan como incidencia y su anuncio no se crea.
@@ -942,6 +977,8 @@ async function createFreshCreatives(
     else pending.push(it);
   }
 
+  // Creative IDs que ya no valen como «nuevos»: los originales y los creados en esta tanda.
+  const used = new Set(items.map((it) => it.creativeId));
   const lastError = new Map<AdToCreate, MetaApiError>();
   for (let round = 0; round < CREATIVE_MAX_ROUNDS && pending.length > 0; round++) {
     if (round > 0) await sleep(5000 * round);
@@ -949,8 +986,9 @@ async function createFreshCreatives(
     for (const group of chunk(pending, CREATIVE_BATCH_SIZE)) {
       let results: BatchRes[];
       try {
-        results = await metaBatch(token, group.map((it) => {
-          const f = new URLSearchParams(templates.get(it.creativeId) as Record<string, string>);
+        const variants = await Promise.all(group.map(() => nextCreativeVariant()));
+        results = await metaBatch(token, group.map((it, i) => {
+          const f = new URLSearchParams(withCreativeVariant(templates.get(it.creativeId) as Record<string, string>, variants[i]));
           f.set("name", it.name);
           return { method: "POST" as const, relative_url: `act_${accountId}/adcreatives`, body: f.toString() };
         }));
@@ -963,7 +1001,15 @@ async function createFreshCreatives(
       results.forEach((r, i) => {
         const it = group[i];
         const body = r.body as { id?: string; error?: MetaAdError } | null;
+        if (r.code === 200 && body?.id && used.has(body.id)) {
+          // Meta devolvió un creativo ya existente: se reintenta con otra variante.
+          console.warn(`[creative] Meta reutilizó ${body.id} (original ${it.creativeId}); se pide otro`);
+          lastError.set(it, new MetaApiError({ endpoint: `POST act_${accountId}/adcreatives`, message: `Meta devolvió un creativo ya existente (${body.id}) en vez de uno nuevo` }));
+          next.push(it);
+          return;
+        }
         if (r.code === 200 && body?.id) {
+          used.add(body.id);
           console.log(`[creative] nuevo ${body.id} (original ${it.creativeId}) | "${it.name}"`);
           it.creativeId = body.id;
           it.fresh = true;
