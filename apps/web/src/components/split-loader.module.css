@@ -136,17 +136,11 @@
   overflow: visible;
 }
 
-.main {
-  filter: drop-shadow(0 0 10px rgba(110, 140, 255, 0.5));
-}
+/* La sombra de la letra principal y el desenfoque de la estela son filtros SVG
+   dentro del dibujo (se pintan una vez), no `filter` de CSS (GPU en cada fotograma). */
 
 .ghost {
   opacity: 0;
-}
-
-/* Modo ligero (equipos con poca GPU o móviles): sin sombra en las letras. */
-.lite .main {
-  filter: none;
 }
 
 .defs {

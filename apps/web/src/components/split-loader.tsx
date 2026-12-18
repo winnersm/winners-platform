@@ -220,12 +220,11 @@ function SplitLoaderOverlay(props: EngineHooks) {
 //
 // Mientras la sección carga, el hilo principal está ocupado montando la página
 // (tablas, gráficas, datos), así que una animación movida desde JS fotograma a
-// fotograma se congela justo entonces. Por eso todo lo que pasa antes de la
-// salida (entrada + giros) se calcula una vez como fotogramas clave y se
-// entrega al navegador con la Web Animations API: transform y opacity los
-// anima el compositor (GPU) aunque JS esté bloqueado. JS solo vigila cuándo
-// terminó la carga, ajusta la velocidad y, ya con la página lista, dibuja la
-// salida.
+// fotograma se congela justo entonces. Por eso toda la animación (entrada,
+// giros y salida) se calcula como fotogramas clave y se entrega al navegador
+// con la Web Animations API: transform y opacity los anima el compositor (GPU)
+// aunque JS esté bloqueado. JS solo vigila cuándo terminó la carga y, en ese
+// momento, rehace las animaciones una vez con la salida y la velocidad final.
 // ---------------------------------------------------------------------------
 
 /** Parámetros elegidos en el prototipo. */
@@ -248,11 +247,18 @@ const GAP = 1.5; // px: media abertura de la grieta mientras carga
 const TRAVEL = 0.8; // fracción de cada giro en movimiento (el resto, pausa en W sobre M)
 const LOOP = 2 * P.hop; // s: tras dos giros el par vuelve a la misma posición
 const KF_PER_S = 50; // fotogramas clave por segundo (el navegador interpola entre ellos)
+const HORIZON = 2 * LOOP; // s de giros que se entregan de una vez mientras carga
+const EXTEND_AHEAD = 1.5; // s: con este margen se entregan los siguientes
 // unidades del dibujo (viewBox 140×120, letra de 112×72 centrada en 60,50)
 const U = { halfH: 36, nearGap: 6, spreadMax: 40, swapBulge: 26 };
 
 /** Modo ligero (equipos con poca CPU/GPU): estela corta sin desenfoque, sin fusión de capas. */
-const LITE_KEY = "splitLoader:lite";
+// Antes el motor se pasaba solo a modo ligero (y lo guardaba en "splitLoader:lite")
+// midiendo los fotogramas mientras la página cargaba: esa medida es del hilo
+// principal ocupado, no de la GPU, así que casi todos los equipos acababan en
+// modo ligero para siempre. Ese valor guardado ya no se lee; solo se activa a
+// mano (localStorage "splitLoader:lite:v2" = "1") o en pantallas táctiles.
+const LITE_KEY = "splitLoader:lite:v2";
 function prefersLite(): boolean {
   try {
     if (localStorage.getItem(LITE_KEY) === "1") return true;
@@ -261,20 +267,28 @@ function prefersLite(): boolean {
   }
   // En móvil (pantalla táctil) la GPU no da para 24 copias desenfocadas a 3× de densidad.
   if (window.matchMedia("(pointer: coarse)").matches) return true;
-  const nav = navigator as Navigator & { deviceMemory?: number };
-  return (nav.hardwareConcurrency ?? 8) <= 4 || (nav.deviceMemory ?? 8) <= 4;
-}
-function rememberLite() {
-  try {
-    localStorage.setItem(LITE_KEY, "1");
-  } catch {
-    /* sin almacenamiento */
-  }
+  return (navigator.hardwareConcurrency ?? 8) <= 2;
 }
 
 const POINTS = "4,-10 36,86 60,36 84,86 116,-10";
-const glyphSVG = (stroke: string) =>
-  `<svg viewBox="-10 -10 140 120" aria-hidden="true"><g clip-path="url(#splitLoaderClip)"><polyline points="${POINTS}" fill="none" stroke="${stroke}" stroke-width="16" stroke-linejoin="miter" stroke-miterlimit="10"/></g></svg>`;
+let filterSeq = 0;
+/**
+ * Letra en SVG. El desenfoque (estela) y la sombra (letra principal) van como
+ * filtros SVG dentro del dibujo, no como `filter` de CSS: así se pintan una vez
+ * en la textura de la capa y el compositor solo la mueve. Con `filter` de CSS la
+ * GPU recalculaba 24 desenfoques en cada fotograma.
+ */
+const glyphSVG = (stroke: string, effect: "blur" | "shadow" | null) => {
+  const id = `splitLoaderFx${++filterSeq}`;
+  const fx =
+    effect === "blur"
+      ? `<filter id="${id}" filterUnits="userSpaceOnUse" x="-40" y="-40" width="220" height="200" color-interpolation-filters="sRGB"><feGaussianBlur data-fx="blur" stdDeviation="0"/></filter>`
+      : effect === "shadow"
+        ? `<filter id="${id}" filterUnits="userSpaceOnUse" x="-40" y="-40" width="220" height="200" color-interpolation-filters="sRGB"><feDropShadow data-fx="shadow" dx="0" dy="0" stdDeviation="0" flood-color="rgb(110,140,255)" flood-opacity="0.5"/></filter>`
+        : "";
+  const open = effect ? `<defs>${fx}</defs><g filter="url(#${id})">` : "<g>";
+  return `<svg viewBox="-10 -10 140 120" aria-hidden="true">${open}<g clip-path="url(#splitLoaderClip)"><polyline points="${POINTS}" fill="none" stroke="${stroke}" stroke-width="16" stroke-linejoin="miter" stroke-miterlimit="10"/></g></g></svg>`;
+};
 
 const clamp = (v: number, a: number, b: number) => Math.min(b, Math.max(a, v));
 const lerp = (a: number, b: number, t: number) => a + (b - a) * t;
@@ -318,12 +332,11 @@ interface Elements {
  * Velocidad de la animación una vez cargada la página, según lo que tardó (ms reales):
  * cuanto más rápido llegó, más rápido se completa y se abre.
  */
-const exitSpeed = (ms: number) => (ms < 700 ? 2.2 : ms < 1600 ? 1.8 : ms < 3000 ? 1.45 : 1.2);
+const exitSpeed = (ms: number) => (ms < 700 ? 2.8 : ms < 1600 ? 2.2 : ms < 3000 ? 1.7 : 1.35);
 
 function createEngine(els: Elements, hooks: EngineHooks) {
   const { root, top, bottom, seam, fill, glow, backdrop, clips, layers } = els;
   const lite = prefersLite();
-  if (lite) root.classList.add(styles.lite);
 
   // --- letras: la principal y N copias para la estela ---
   const trailLength = lite ? 80 : P.trailLength;
@@ -337,26 +350,34 @@ function createEngine(els: Elements, hooks: EngineHooks) {
     for (let k = n; k >= 1; k--) {
       const el = document.createElement("div");
       el.className = `${styles.glyph} ${styles.ghost}`;
-      el.innerHTML = glyphSVG("currentColor");
+      // en modo ligero la estela va nítida
+      el.innerHTML = glyphSVG("currentColor", lite ? null : "blur");
       layer.appendChild(el);
       ghosts[i][k - 1] = el;
     }
     const m = document.createElement("div");
     m.className = `${styles.glyph} ${styles.main}`;
-    m.innerHTML = glyphSVG("url(#splitLoaderGrad)");
+    m.innerHTML = glyphSVG("url(#splitLoaderGrad)", lite ? null : "shadow");
     layer.appendChild(m);
     mains[i] = m;
   });
+  /** Desenfoque de cada copia en px de pantalla (se pasa a unidades del dibujo al medir). */
+  const ghostBlurPx: number[] = [];
   for (let k = 1; k <= n; k++) {
     const f = k / n;
     ghostBase[k - 1] = Math.pow(1 - k / (n + 1), 1.2);
+    ghostBlurPx[k - 1] = P.trailBlur * Math.pow(f, 0.8) + 0.4;
     const color = mix(P.colors[0], P.colors[1], Math.pow(f, 0.7));
-    for (const arr of ghosts) {
-      // el desenfoque es lo más caro de dibujar: en modo ligero la estela va nítida
-      if (!lite) arr[k - 1].style.filter = `blur(${(P.trailBlur * Math.pow(f, 0.8) + 0.4).toFixed(2)}px)`;
-      arr[k - 1].style.color = color;
-    }
+    for (const arr of ghosts) arr[k - 1].style.color = color;
   }
+  /** Ajusta los filtros SVG al tamaño de la letra (1 unidad del dibujo = u px). */
+  const sizeFilters = (u: number) => {
+    if (lite) return;
+    for (const m of mains)
+      m.querySelector("[data-fx]")?.setAttribute("stdDeviation", (5 / u).toFixed(2)); // = drop-shadow 10px
+    for (const arr of ghosts)
+      arr.forEach((el, k) => el.querySelector("[data-fx]")?.setAttribute("stdDeviation", (ghostBlurPx[k] / u).toFixed(2)));
+  };
 
   // --- medidas ---
   let cx = 0, cy = 0, H = 0, u = 1, gw = 0, gh = 0;
@@ -373,6 +394,7 @@ function createEngine(els: Elements, hooks: EngineHooks) {
         el.style.width = `${gw}px`;
         el.style.height = `${gh}px`;
       }
+    sizeFilters(u);
   };
   measure();
 
@@ -540,162 +562,134 @@ function createEngine(els: Elements, hooks: EngineHooks) {
   };
   const clipTargets = [clips[0], layers[0], clips[1], layers[1]];
 
-  // --- animaciones del navegador para la parte previa a la salida ---
+  // --- animaciones del navegador: entrada, giros y salida ---
+  // Todo, salida incluida, va como fotogramas clave al compositor, y cada
+  // elemento lleva UNA sola animación: Chrome no pasa a la GPU las animaciones
+  // de transform de un elemento que tiene más de una a la vez (entrada + giros
+  // + salida encadenadas), y entonces las mueve el hilo principal, que se
+  // traba cada vez que la página bloquea el navegador.
+  // Mientras carga, la animación cubre los próximos HORIZON s; el bucle de
+  // control la alarga desde el instante actual cuando se acerca al final.
   let anims: Animation[] = [];
-  let loopAnims: Animation[] = [];
+  /** Reloj de la animación (sin efecto visible): su currentTime es el tiempo t. */
   let clock: Animation | null = null;
-  let loopIterations = Infinity;
   let rate = 1;
+  let done = false;
+  /** Hasta qué tiempo de animación llegan los fotogramas clave actuales. */
+  let horizon = 0;
 
   const sample = <T,>(t0: number, t1: number, fn: (t: number) => T) => {
     const N = Math.max(2, Math.ceil((t1 - t0) * KF_PER_S));
     return Array.from({ length: N + 1 }, (_, j) => ({ offset: j / N, v: fn(t0 + ((t1 - t0) * j) / N) }));
   };
 
+  // instante de la salida (s desde tEnd) en que la sección ya se ve a medias
+  // (reveal = 0.5) y se puede usar
+  const OUTRO_INTERACTIVE = SWAP + 0.36 + 0.72 * (1 - Math.cbrt(0.5));
+
+  /** Rehace todas las animaciones desde el instante atMs (tiempo de animación). */
   const build = (atMs: number) => {
     for (const a of anims) a.cancel();
     anims = [];
-    loopAnims = [];
-    // los fotogramas clave describen la entrada y los giros sin final (la
-    // detención en tEnd la hace `iterations`), aunque se reconstruyan tras cargar
-    const savedEnd = tEnd;
-    tEnd = null;
-    const intro = sample(0, INTRO, visuals);
-    const loop = sample(INTRO, INTRO + LOOP, visuals);
-    const clipKF = sample(0, CLIP_END, clipTf);
-    tEnd = savedEnd;
-    const add = (el: HTMLElement, frames: Keyframe[], timing: KeyframeEffectOptions, isLoop = false) => {
-      const a = el.animate(frames, timing);
+    const t0 = atMs / 1000;
+    const t1 = tEnd !== null ? tEnd + OUTRO : Math.max(INTRO, t0) + HORIZON;
+    if (t1 <= t0) return;
+    horizon = t1;
+    const frames = sample(t0, t1, visuals);
+
+    const add = (el: HTMLElement, kf: Keyframe[], timing: KeyframeEffectOptions) => {
+      const a = el.animate(kf, timing);
       a.currentTime = atMs;
       a.playbackRate = rate;
       anims.push(a);
-      if (isLoop) loopAnims.push(a);
       return a;
     };
-    const both = (el: HTMLElement, pick: (v: Visuals) => Keyframe) => {
-      const map = (kf: typeof intro): Keyframe[] => kf.map(({ offset, v }) => ({ ...pick(v), offset }));
-      add(el, map(intro), { duration: INTRO * 1000, fill: "forwards" });
-      return add(
-        el,
-        map(loop),
-        { duration: LOOP * 1000, delay: INTRO * 1000, iterations: loopIterations, fill: "forwards" },
-        true,
-      );
-    };
+    const span = { delay: t0 * 1000, duration: (t1 - t0) * 1000, fill: "both" as const };
+    const one = (el: HTMLElement, pick: (v: Visuals) => Keyframe) =>
+      add(el, frames.map(({ offset, v }) => ({ ...pick(v), offset })), span);
 
-    clock = both(mains[0], (v) => ({ transform: v.main[0] }));
-    both(mains[1], (v) => ({ transform: v.main[1] }));
+    clock = add(root, [], { duration: 1e9 });
+    const lead = one(mains[0], (v) => ({ transform: v.main[0] }));
+    one(mains[1], (v) => ({ transform: v.main[1] }));
     for (let k = 0; k < n; k++)
       for (let i = 0; i < 2; i++)
-        both(ghosts[i][k], (v) => ({ transform: v.ghostTf[i][k], opacity: v.ghostOp[k] }));
-    both(top, (v) => ({ transform: v.top }));
-    both(bottom, (v) => ({ transform: v.bottom }));
-    both(seam, (v) => ({ transform: v.seamTf, opacity: v.seamOp }));
-    both(glow, (v) => ({ transform: v.glowTf, opacity: v.glowOp }));
+        one(ghosts[i][k], (v) => ({ transform: v.ghostTf[i][k], opacity: v.ghostOp[k] }));
+    one(top, (v) => ({ transform: v.top }));
+    one(bottom, (v) => ({ transform: v.bottom }));
+    one(seam, (v) => ({ transform: v.seamTf, opacity: v.seamOp }));
+    one(glow, (v) => ({ transform: v.glowTf, opacity: v.glowOp }));
 
     // recorte de la entrada, con salto final a "sin recorte"
     const free = clipTf(null);
-    clipTargets.forEach((el, j) => {
-      const frames: Keyframe[] = clipKF.map(({ offset, v }) => ({ transform: v[j], offset: offset * 0.9999 }));
-      frames.push({ transform: free[j], offset: 1 });
-      add(el, frames, { duration: CLIP_END * 1000, fill: "forwards" });
-    });
+    const clipEnd = tEnd === null ? CLIP_END : Math.min(CLIP_END, tEnd);
+    if (t0 < clipEnd) {
+      const clipKF = sample(t0, clipEnd, clipTf);
+      clipTargets.forEach((el, j) => {
+        const kf: Keyframe[] = clipKF.map(({ offset, v }) => ({ transform: v[j], offset: offset * 0.9999 }));
+        kf.push({ transform: free[j], offset: 1 });
+        add(el, kf, { delay: t0 * 1000, duration: (clipEnd - t0) * 1000, fill: "both" });
+      });
+    } else clipTargets.forEach((el, j) => (el.style.transform = free[j]));
+
+    if (tEnd !== null) {
+      const out = { delay: tEnd * 1000, duration: OUTRO * 1000, fill: "forwards" as const };
+      // aparece la sección pedida
+      const reveal = sample(tEnd, tEnd + OUTRO, visuals);
+      add(backdrop, reveal.map(({ offset, v }) => ({ opacity: (1 - v.reveal).toFixed(3), offset })), out);
+      // a mitad de la apertura ya se puede usar la página
+      const p = OUTRO_INTERACTIVE / OUTRO;
+      add(
+        root,
+        [
+          { pointerEvents: "auto", offset: 0 },
+          { pointerEvents: "auto", offset: p },
+          { pointerEvents: "none", offset: Math.min(1, p + 1e-4) },
+          { pointerEvents: "none", offset: 1 },
+        ],
+        out,
+      );
+      lead.finished.then(finish, () => {});
+    }
   };
 
-  // Un solo cambio de velocidad: cada cambio obliga a resincronizar las ~60
-  // animaciones con el compositor desde el hilo principal, y si se hace en cada
-  // fotograma mientras la página se monta, las letras dan saltos.
-  // updatePlaybackRate conserva la posición actual sin salto.
-  const setRate = (r: number) => {
-    rate = r;
-    for (const a of anims) a.updatePlaybackRate(r);
-  };
-
-  // --- salida: la dibuja JS (la página ya cargó, el hilo principal está libre) ---
-  const applyInline = (t: number) => {
-    const v = visuals(t);
-    mains[0].style.transform = v.main[0];
-    mains[1].style.transform = v.main[1];
-    for (let k = 0; k < n; k++)
-      for (let i = 0; i < 2; i++) {
-        ghosts[i][k].style.transform = v.ghostTf[i][k];
-        ghosts[i][k].style.opacity = v.ghostOp[k];
-      }
-    top.style.transform = v.top;
-    bottom.style.transform = v.bottom;
-    seam.style.transform = v.seamTf;
-    seam.style.opacity = v.seamOp;
-    glow.style.transform = v.glowTf;
-    glow.style.opacity = v.glowOp;
-    backdrop.style.opacity = (1 - v.reveal).toFixed(3);
-    // a mitad de la apertura ya se puede usar la página
-    root.style.pointerEvents = v.reveal > 0.5 ? "none" : "auto";
-  };
-
-  const startOutro = () => {
-    const free = clipTf(null);
-    clipTargets.forEach((el, j) => (el.style.transform = free[j]));
-    applyInline(tEnd as number); // estilos en línea antes de soltar las animaciones: sin parpadeo
-    for (const a of anims) a.cancel();
-    anims = [];
-    loopAnims = [];
-    clock = null;
-  };
-
-  // --- bucle de control ---
+  // --- bucle de control: solo vigila la carga (la animación no depende de él) ---
   const startedAt = performance.now();
-  let last = startedAt, raf = 0, lastCheck = -Infinity;
-  let speed = 1, outroT: number | null = null;
+  let raf = 0, lastCheck = -Infinity;
   let shownFill = -1;
-  const intervals: number[] = [];
 
   const finish = () => {
-    raf = 0;
-    // si este equipo no llega a ~35 fps de forma sostenida, las próximas veces
-    // usa el modo ligero (los bloqueos largos de la página no cuentan: son de
-    // la sección que carga, no de la GPU)
-    if (!lite && intervals.length >= 30) {
-      const sorted = [...intervals].sort((x, y) => x - y);
-      if (sorted[Math.floor(sorted.length / 2)] > 28) rememberLite();
-    }
+    if (done) return;
+    done = true;
     hooks.onDone();
   };
 
   const frame = (now: number) => {
-    const rawDt = Math.max(0, now - last);
-    const dt = Math.min(0.05, rawDt / 1000);
-    last = now;
-
-    if (outroT === null) {
-      if (rawDt > 0 && rawDt < 200 && !document.hidden) intervals.push(rawDt);
-      const tau = clock ? Number(clock.currentTime ?? 0) / 1000 : 0;
+    raf = 0;
+    if (tEnd === null && now - lastCheck >= CHECK_EVERY_MS) {
+      lastCheck = now;
       const waited = now - startedAt;
-      if (tEnd === null && now - lastCheck >= CHECK_EVERY_MS) {
-        lastCheck = now;
-        if (hooks.isLoaded() || waited >= MAX_WAIT * 1000) {
-          speed = exitSpeed(waited);
-          // Si llegó durante la entrada, sale directo (sin giros); si no, termina el giro en curso.
-          tEnd = tau <= INTRO ? INTRO : INTRO + Math.ceil((tau - INTRO) / P.hop - 1e-6) * P.hop;
-          // los giros se detienen solos en tEnd (y quedan quietos si JS llega tarde)
-          loopIterations = (tEnd - INTRO) / LOOP;
-          for (const a of loopAnims) a.effect?.updateTiming({ iterations: loopIterations });
-          setRate(speed);
-        }
+      if (hooks.isLoaded() || waited >= MAX_WAIT * 1000) {
+        const tau = clock ? Number(clock.currentTime ?? 0) / 1000 : 0;
+        rate = exitSpeed(waited);
+        // Si llegó durante la entrada, sale directo (sin giros); si no, termina el giro en curso.
+        tEnd = tau <= INTRO ? INTRO : INTRO + Math.ceil((tau - INTRO) / P.hop - 1e-6) * P.hop;
+        // un solo cambio: se rehacen todas las animaciones desde el instante
+        // actual con la salida ya programada y la velocidad nueva
+        build(tau * 1000);
+        fill.style.transform = "scaleX(1)";
+        return; // a partir de aquí todo lo hace el compositor
       }
-      if (tEnd !== null && tau >= tEnd - 1e-3) {
-        outroT = 0;
-        startOutro();
-      }
-      // progreso dentro de la línea (una transición CSS lo suaviza en el compositor)
-      const target = tEnd !== null ? 1 : clamp(hooks.progress(), 0, 0.95);
-      if (Math.abs(target - shownFill) > 0.005) {
-        shownFill = target;
-        fill.style.transform = `scaleX(${target.toFixed(4)})`;
-      }
-    } else {
-      outroT += dt * speed;
-      if (outroT >= OUTRO) return finish();
-      applyInline((tEnd as number) + outroT);
+    }
+    // alarga los giros antes de que se acaben (si JS llega tarde, quedan quietos, no a saltos)
+    if (tEnd === null && clock) {
+      const tau = Number(clock.currentTime ?? 0) / 1000;
+      if (tau > horizon - EXTEND_AHEAD) build(tau * 1000);
+    }
+    // progreso dentro de la línea (una transición CSS lo suaviza en el compositor)
+    const target = clamp(hooks.progress(), 0, 0.95);
+    if (Math.abs(target - shownFill) > 0.005) {
+      shownFill = target;
+      fill.style.transform = `scaleX(${target.toFixed(4)})`;
     }
     raf = requestAnimationFrame(frame);
   };
@@ -705,7 +699,7 @@ function createEngine(els: Elements, hooks: EngineHooks) {
 
   const onResize = () => {
     measure();
-    if (outroT === null && clock) build(Number(clock.currentTime ?? 0));
+    if (!done && clock) build(Number(clock.currentTime ?? 0));
   };
   window.addEventListener("resize", onResize);
 
