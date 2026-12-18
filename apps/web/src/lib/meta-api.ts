@@ -731,7 +731,11 @@ function specFromPost(postId: string, post: Raw, base: Raw | undefined, cta: str
   const postCta = post.call_to_action as { type?: string; value?: Raw } | undefined;
   const att = ((post.attachments as { data?: Raw[] } | undefined)?.data ?? [])[0];
   const subs = ((att?.subattachments as { data?: Raw[] } | undefined)?.data) ?? [];
-  const link = str(postCta?.value?.link) ?? linkOf(att);
+  const type = String(att?.type ?? "");
+  const isCarousel = type.startsWith("multi_share"); // multi_share, multi_share_no_end_card
+  // En fotos y videos la URL del adjunto es la propia foto o reel, no un destino: solo las
+  // publicaciones de enlace (share) y los carruseles la usan como link.
+  const link = str(postCta?.value?.link) ?? (type === "share" || isCarousel ? linkOf(att) : undefined);
   const ctaType = str(postCta?.type) ?? cta;
   const callToAction = (l: string | undefined) => (ctaType && l ? { type: ctaType, value: { link: l } } : undefined);
 
@@ -739,11 +743,13 @@ function specFromPost(postId: string, post: Raw, base: Raw | undefined, cta: str
   const out: Raw = { page_id: str(base?.page_id) ?? postId.split("_")[0] };
   for (const k of ["instagram_user_id", "instagram_actor_id"]) if (base?.[k]) out[k] = base[k];
 
-  const type = String(att?.type ?? "");
-  if (subs.length > 1 && type !== "multi_share") throw err(`el formato «${type || "álbum"}» no se puede recrear como anuncio`);
+  if (subs.length > 1 && !isCarousel) throw err(`el formato «${type || "álbum"}» no se puede recrear como anuncio`);
 
   if (subs.length > 1) {
-    // Carrusel.
+    // Carrusel. Si Meta no da la imagen de una tarjeta (p. ej. tarjetas que enlazan a Facebook,
+    // donde pone la vista previa del enlace), copiarla sin imagen cambiaría el anuncio.
+    const sinImagen = subs.findIndex((s) => !imageOf(s) && !(isVideo(s) && targetId(s)));
+    if (sinImagen >= 0) throw err(`Meta no devuelve la imagen de la tarjeta ${sinImagen + 1} del carrusel`);
     out.link_data = {
       link: link ?? linkOf(subs[0]), message,
       child_attachments: subs.map((s) => {
@@ -755,15 +761,17 @@ function specFromPost(postId: string, post: Raw, base: Raw | undefined, cta: str
         };
       }),
       call_to_action: callToAction(link),
+      ...(type.endsWith("no_end_card") ? { multi_share_end_card: false } : {}),
     };
   } else if (isVideo(att)) {
-    const videoId = targetId(att);
+    // El id del video viene en target o, en los reels, solo en la URL (/reel/ID o /videos/ID).
+    const videoId = targetId(att) ?? str(String(att?.url ?? "").match(/\/(?:reel|videos)\/(\d+)/)?.[1]);
     if (!videoId) throw err("no se encontró el video de la publicación");
     out.video_data = {
       video_id: videoId, message, title: str(att?.title), link_description: str(att?.description),
       image_url: imageOf(att), call_to_action: callToAction(link),
     };
-  } else if (link && (type === "share" || ctaType || str(postCta?.value?.link))) {
+  } else if (link) {
     out.link_data = {
       link, message, name: str(att?.title), description: str(att?.description), picture: imageOf(att),
       call_to_action: callToAction(link),
@@ -859,19 +867,39 @@ async function getCreativeTemplates(
 
   // 2) Publicaciones a rehacer («newPost» sobre anuncios hechos con una publicación existente).
   const posts = new Map<string, Raw | MetaApiError>();
+  // El token de anuncios no puede leer publicaciones (#10, pide pages_read_engagement): se
+  // leen con el token de cada página («PAGINA_POST»), que se pide con el de anuncios.
   const postIds = [...new Set([...raws.values()].map((c) => postToRebuild(c, mode)).filter((x): x is string => !!x))];
-  for (const group of chunk(postIds, BATCH_MAX)) {
-    const results = await metaBatch(token, group.map((id) => ({
-      method: "GET" as const, relative_url: `${id}?fields=${encodeURIComponent(POST_GET_FIELDS)}`,
-    })));
-    for (const [i, r] of results.entries()) {
-      const body = r.body as Raw | null;
-      if (r.code !== 200 || !body || body.error) {
-        const err = batchError(r, `GET ${group[i]}`);
-        if (stopOnRateLimit && isRateLimitKind(err.kind)) throw err;
-        posts.set(group[i], err);
-      } else {
-        posts.set(group[i], body);
+  const byPage = new Map<string, string[]>();
+  for (const id of postIds) {
+    const page = id.split("_")[0];
+    byPage.set(page, [...(byPage.get(page) ?? []), id]);
+  }
+  for (const [pageId, ids] of byPage) {
+    let pageToken: string;
+    try {
+      const pg = await metaGet(pageId, token, { fields: "access_token" }) as { access_token?: string };
+      if (!pg.access_token) throw new MetaApiError({ endpoint: `GET ${pageId}`, message: `Sin acceso a la página ${pageId} para leer sus publicaciones` });
+      pageToken = pg.access_token;
+    } catch (e) {
+      const err = e instanceof MetaApiError ? e : new MetaApiError({ endpoint: `GET ${pageId}`, message: String(e) });
+      if (stopOnRateLimit && isRateLimitKind(err.kind)) throw err;
+      for (const id of ids) posts.set(id, err);
+      continue;
+    }
+    for (const group of chunk(ids, BATCH_MAX)) {
+      const results = await metaBatch(pageToken, group.map((id) => ({
+        method: "GET" as const, relative_url: `${id}?fields=${encodeURIComponent(POST_GET_FIELDS)}`,
+      })));
+      for (const [i, r] of results.entries()) {
+        const body = r.body as Raw | null;
+        if (r.code !== 200 || !body || body.error) {
+          const err = batchError(r, `GET ${group[i]}`);
+          if (stopOnRateLimit && isRateLimitKind(err.kind)) throw err;
+          posts.set(group[i], err);
+        } else {
+          posts.set(group[i], body);
+        }
       }
     }
   }
