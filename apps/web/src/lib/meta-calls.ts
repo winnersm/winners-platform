@@ -34,6 +34,19 @@ export function withMetaSource<T>(source: string, fn: () => T, route?: string): 
   return sourceStore.run({ source, route }, fn);
 }
 
+// Contadores anidados: una llamada suma en todos los que estén abiertos alrededor.
+const counterStore = new AsyncLocalStorage<{ n: number; parent?: { n: number; parent?: unknown } }>();
+
+/**
+ * Ejecuta `fn` y dice cuántas llamadas HTTP a Meta hizo (para el rastro del sync).
+ * Si falla, `counter.n` conserva las que llegó a hacer.
+ */
+export async function countMetaCalls<T>(fn: () => Promise<T>, counter: { n: number } = { n: 0 }): Promise<{ result: T; calls: number }> {
+  const c = Object.assign(counter, { parent: counterStore.getStore() });
+  const result = await counterStore.run(c, fn);
+  return { result, calls: c.n };
+}
+
 /** Igual que withMetaSource, para el resto de la petición en curso. */
 export function markMetaSource(source: string): void {
   sourceStore.enterWith({ source });
@@ -192,6 +205,7 @@ export async function metaFetch(input: string | URL, init?: RequestInit): Promis
     url: String(input), method: init?.method ?? "GET", body: init?.body, started: Date.now(),
     source: store?.source ?? "panel", ...origin,
   };
+  for (let c = counterStore.getStore() as { n: number; parent?: unknown } | undefined; c; c = c.parent as typeof c) c.n++;
   let res: Response;
   try {
     res = await fetch(input, init);

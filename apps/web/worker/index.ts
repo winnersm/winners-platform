@@ -3,7 +3,7 @@ if (process.env.NODE_ENV !== "production") {
 }
 import { Worker, DelayedError, type Job as BullJob } from "bullmq";
 import { prisma, Prisma } from "@winners/db";
-import { duplicateCampaign, duplicateAdsets, duplicateAds, getAccountCooldown, setAccountCooldown, FatalAdError, listActiveDescendants, getPauser, invalidateAccountCaches } from "@/lib/meta-api";
+import { duplicateCampaign, duplicateAdsets, duplicateAds, getAccountCooldown, setAccountCooldown, FatalAdError, listActiveDescendants, getPauser, invalidateAccountCaches, normalizeCreativeMode } from "@/lib/meta-api";
 import { patchListingSnapshotStatus } from "@/lib/listing-sync";
 import { MetaApiError, isRateLimitKind, serializeError, userLine } from "@/lib/meta-errors";
 import { createPBIA, syncActiveAds, syncAllFanpages, syncPBIA } from "@/lib/fanpages-api";
@@ -82,9 +82,9 @@ async function processSyncJob(bullJob: BullJob) {
       console.log("[worker] SYNC_DASHBOARD: sincronizando dashboards de todas las operaciones...");
       return syncAllDashboards((bullJob.data as { presets?: string[] } | undefined)?.presets);
     case JOB_TYPES.SYNC_LISTINGS: {
-      const d = bullJob.data as { scope?: "light" | "deep" | "all"; presets?: string[]; structure?: boolean } | undefined;
-      console.log(`[worker] SYNC_LISTINGS: listados de todas las operaciones (${d?.presets?.join(", ") ?? "hoy"})...`);
-      return syncAllListings(d?.scope ?? "all", d?.presets, d?.structure);
+      const d = bullJob.data as { scope?: "light" | "deep" | "all"; presets?: string[]; structure?: boolean; fullStructure?: boolean; origin?: string } | undefined;
+      console.log(`[worker] SYNC_LISTINGS: listados de todas las operaciones (${d?.presets?.join(", ") ?? "hoy"}${d?.fullStructure ? ", estructura completa" : ""})...`);
+      return syncAllListings(d?.scope ?? "all", d?.presets, d?.structure, { fullStructure: d?.fullStructure, origin: d?.origin ?? "Programada" });
     }
     case JOB_TYPES.SYNC_FANPAGES:
       console.log("[worker] SYNC_FANPAGES: sincronizando fanpages de todas las operaciones...");
@@ -95,7 +95,7 @@ async function processSyncJob(bullJob: BullJob) {
     case JOB_TYPES.SYNC_LISTINGS_ACCOUNT: {
       const { operationId, accountId, bmId, scope } = bullJob.data as { operationId: string; accountId: string; bmId: string; scope?: "light" | "deep" | "all" };
       console.log(`[worker] SYNC_LISTINGS_ACCOUNT: cuenta ${accountId} (op ${operationId}, ${scope ?? "all"})`);
-      return syncListingsForAccount(operationId, { id: accountId, bmId }, undefined, { force: true, scope: scope ?? "all" });
+      return syncListingsForAccount(operationId, { id: accountId, bmId }, undefined, { force: true, scope: scope ?? "all", origin: "Sincronizar todas las cuentas (segundo plano)" });
     }
   }
 }
@@ -183,7 +183,7 @@ async function runJob(bullJob: BullJob, jobId: string, logs: LogEntry[], token?:
         const result = await duplicateCampaign(campaignId, accountId, name, status, bmId, cb, checkCancelled, {
           resumeCampaignId,
           operationId,
-          creativeMode,
+          creativeMode: normalizeCreativeMode(creativeMode),
           // Punto de control: en cuanto existe la copia se guarda, para reanudar sin duplicar.
           onCheckpoint: async ({ newCampaignId }) => {
             await prisma.metaJob.update({
@@ -201,7 +201,7 @@ async function runJob(bullJob: BullJob, jobId: string, logs: LogEntry[], token?:
 
       case "DUPLICATE_ADSET": {
         const { adsetIds, targetCampaignId, accountId, bmId, count, creativeMode } = bullJob.data;
-        const result = await duplicateAdsets(adsetIds, targetCampaignId, accountId, bmId, cb, count ?? 1, checkCancelled, creativeMode);
+        const result = await duplicateAdsets(adsetIds, targetCampaignId, accountId, bmId, cb, count ?? 1, checkCancelled, normalizeCreativeMode(creativeMode));
         await prisma.metaJob.update({
           where: { id: jobId },
           data: { status: "completed", progress: 100, output: JSON.parse(JSON.stringify(result)), logs },
@@ -211,7 +211,7 @@ async function runJob(bullJob: BullJob, jobId: string, logs: LogEntry[], token?:
 
       case "DUPLICATE_AD": {
         const { ads, targetAdsetId, accountId, bmId, creativeMode } = bullJob.data;
-        const result = await duplicateAds(ads, targetAdsetId, accountId, bmId, cb, checkCancelled, creativeMode);
+        const result = await duplicateAds(ads, targetAdsetId, accountId, bmId, cb, checkCancelled, normalizeCreativeMode(creativeMode));
         await prisma.metaJob.update({
           where: { id: jobId },
           data: { status: "completed", progress: 100, output: JSON.parse(JSON.stringify(result)), logs },
@@ -422,20 +422,22 @@ console.log("[worker] Listo: colas 'duplications' (trabajos de usuario) y 'syncs
     // seguirían corriendo con su ritmo antiguo.
     const bogota = "America/Bogota";
     await syncQueue.upsertJobScheduler("sync-dashboard-daily", { pattern: "10 5 * * *", tz: bogota }, { name: JOB_TYPES.SYNC_DASHBOARD, data: { presets: DASHBOARD_DAILY_PRESETS }, opts });
-    for (const old of ["sync-dashboard-slow", "sync-listings", "sync-listings-deep"]) await syncQueue.removeJobScheduler(old);
-    // Estructura y «hoy»: 5:30, 12:00 y 17:30.
-    const today = { name: JOB_TYPES.SYNC_LISTINGS, data: { scope: "all", presets: LISTING_PRESETS }, opts };
-    await syncQueue.upsertJobScheduler("sync-listings-today-0530-1730", { pattern: "30 5,17 * * *", tz: bogota }, today);
-    await syncQueue.upsertJobScheduler("sync-listings-today-1200", { pattern: "0 12 * * *", tz: bogota }, today);
+    for (const old of ["sync-dashboard-slow", "sync-listings", "sync-listings-deep", "sync-listings-today-0530-1730"]) await syncQueue.removeJobScheduler(old);
+    // Estructura y «hoy»: 5:30 con la estructura completa; 12:00 y 17:30 solo lo cambiado y lo vivo.
+    const today = (origin: string, fullStructure = false) => ({ name: JOB_TYPES.SYNC_LISTINGS, data: { scope: "all", presets: LISTING_PRESETS, fullStructure, origin }, opts });
+    await syncQueue.upsertJobScheduler("sync-listings-full-0530", { pattern: "30 5 * * *", tz: bogota }, today("Programada 5:30 (completa)", true));
+    await syncQueue.upsertJobScheduler("sync-listings-today-1200", { pattern: "0 12 * * *", tz: bogota }, today("Programada 12:00"));
+    await syncQueue.upsertJobScheduler("sync-listings-today-1730", { pattern: "30 17 * * *", tz: bogota }, today("Programada 17:30"));
     // Datos históricos, solo métricas: ayer, 7 y 14 días cada día; 30 días cada 7 días (lunes).
-    await syncQueue.upsertJobScheduler("sync-listings-history-daily", { pattern: "0 5 * * *", tz: bogota }, { name: JOB_TYPES.SYNC_LISTINGS, data: { scope: "all", presets: DAILY_HISTORY_PRESETS, structure: false }, opts });
-    await syncQueue.upsertJobScheduler("sync-listings-history-weekly", { pattern: "0 5 * * 1", tz: bogota }, { name: JOB_TYPES.SYNC_LISTINGS, data: { scope: "all", presets: WEEKLY_HISTORY_PRESETS, structure: false }, opts });
+    // A las 5:20, después de Rendimiento (5:10): un periodo sin gasto no se pide a Meta.
+    await syncQueue.upsertJobScheduler("sync-listings-history-daily", { pattern: "20 5 * * *", tz: bogota }, { name: JOB_TYPES.SYNC_LISTINGS, data: { scope: "all", presets: DAILY_HISTORY_PRESETS, structure: false, origin: "Programada 5:20 (históricos)" }, opts });
+    await syncQueue.upsertJobScheduler("sync-listings-history-weekly", { pattern: "20 5 * * 1", tz: bogota }, { name: JOB_TYPES.SYNC_LISTINGS, data: { scope: "all", presets: WEEKLY_HISTORY_PRESETS, structure: false, origin: "Programada 5:20 (30 días, lunes)" }, opts });
     // Fanpages: una vez al día a las 5:00 AM (hora Colombia); el botón "Sincronizar" cubre lo urgente.
     await syncQueue.upsertJobScheduler("sync-fanpages", { pattern: "0 5 * * *", tz: "America/Bogota" }, { name: JOB_TYPES.SYNC_FANPAGES, opts });
     // Gasto histórico: ya no tiene job propio. El sync de Rendimiento guarda en el libro
     // los mismos días que pide a Meta (cada hora el mes en curso; a las 5:10 desde el mes pasado).
     await syncQueue.removeJobScheduler("sync-spend-daily");
-    console.log("[worker] Sync programado: rendimiento (hoy y este mes 1 h, periodos cerrados 5:10) + listados y «hoy» (5:30, 12:00, 17:30) + históricos (5:00; 30 días los lunes) + fanpages (5:00 AM). Rendimiento también alimenta Gasto histórico.");
+    console.log("[worker] Sync programado: rendimiento (hoy y este mes 1 h, periodos cerrados 5:10) + listados y «hoy» (5:30 completa, 12:00 y 17:30 incremental) + históricos (5:20; 30 días los lunes) + fanpages (5:00 AM). Rendimiento también alimenta Gasto histórico.");
   } catch (e) {
     console.error("[worker] No se pudo programar los syncs:", e);
   }

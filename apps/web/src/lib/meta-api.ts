@@ -265,10 +265,10 @@ async function metaGetAll(path: string, token: string, params: Record<string, st
     const json = await metaGet(path, token, after ? { ...params, after } : params);
     all.push(...(json.data ?? []));
     after = json.paging?.next ? json.paging?.cursors?.after : undefined;
-    if (!after) break;
+    if (!after) { return { data: all, pages: page + 1 }; }
     await sleep(150); // pausa corta entre páginas para no saturar la cuota
   }
-  return { data: all };
+  return { data: all, pages: maxPages };
 }
 
 async function metaPost(path: string, token: string, body: Record<string, string | boolean | number>, retries = 3) {
@@ -588,11 +588,11 @@ async function createAdsBatched(
 
     // Creativo nuevo: se crea justo antes del anuncio y solo para los que aún no existen
     // (tras la deduplicación), así una reanudación no deja creativos sueltos de más.
-    if (opts.creativeMode === "new") {
+    if (opts.creativeMode && opts.creativeMode !== "keep") {
       const needs = pending.filter((it) => !it.fresh);
       if (needs.length) {
         await cb(progFrom, `Creando ${needs.length} creativo${needs.length > 1 ? "s" : ""} nuevo${needs.length > 1 ? "s" : ""}...`);
-        const dropped = await createFreshCreatives(accountId, token, needs, opts);
+        const dropped = await createFreshCreatives(accountId, token, needs, { ...opts, creativeMode: opts.creativeMode });
         if (dropped.size) pending = pending.filter((it) => !dropped.has(it));
       }
       if (pending.length === 0) break;
@@ -653,17 +653,31 @@ async function createAdsBatched(
   return { adsOk, failed: pending };
 }
 
-// ─── Creative ID: mantener o crear uno nuevo por copia ───────────────────────
+// ─── Creative ID y publicación: mantener o crear nuevos por copia ────────────
 // «keep»: el anuncio copiado reutiliza el creative_id original (misma publicación, conserva
-// la prueba social). «new»: cada anuncio de cada copia recibe un creativo propio, recreado
-// con el contenido del original (textos, medios, URL, parámetros): 50 copias = 50 creative IDs.
-export type CreativeMode = "keep" | "new";
+// la prueba social). «samePost»: cada anuncio de cada copia recibe un creativo propio que
+// apunta a la MISMA publicación (cambia el creative ID, conserva el post ID y su prueba social).
+// «newPost»: creativo propio y publicación nueva con el contenido del original (cambian el
+// creative ID y el post ID). 50 copias = 50 creative IDs.
+export type CreativeMode = "keep" | "samePost" | "newPost";
+
+/** «new» es el valor antiguo (antes de separar el post ID): se trata como «newPost». */
+export function normalizeCreativeMode(mode: string | undefined | null): CreativeMode {
+  if (mode === "samePost" || mode === "newPost") return mode;
+  if (mode === "new") return "newPost";
+  return "keep";
+}
 
 const CREATIVE_GET_FIELDS = "name,object_story_id,effective_object_story_id,object_story_spec,asset_feed_spec," +
   "url_tags,degrees_of_freedom_spec,contextual_multi_ads,template_url_spec,call_to_action_type,authorization_category";
+// Lectura de una publicación existente para rehacerla («newPost» sobre un anuncio hecho con un post).
+const POST_ATTACHMENT_FIELDS = "media_type,type,title,description,url,unshimmed_url,media,target";
+const POST_GET_FIELDS = `message,call_to_action,attachments{${POST_ATTACHMENT_FIELDS},` +
+  `subattachments.limit(10){${POST_ATTACHMENT_FIELDS}}}`;
 const CREATIVE_TEMPLATE_TTL = 1800; // la tanda entera reutiliza la lectura del creativo original
 const CREATIVE_BATCH_SIZE = 2;
 const CREATIVE_MAX_ROUNDS = 4;
+const STORY_CONTENT_KEYS = ["link_data", "video_data", "photo_data", "template_data", "text_data"];
 
 /** Los adlabels llevan id; Meta los reasocia por nombre, así que se envía solo el nombre. */
 function stripLabelIds(node: unknown, parentKey = ""): unknown {
@@ -677,27 +691,119 @@ function stripLabelIds(node: unknown, parentKey = ""): unknown {
   return node;
 }
 
+type Raw = Record<string, unknown>;
+
+/** ¿El object_story_spec trae el contenido del anuncio, o solo page_id / cuenta de Instagram? */
+function hasStoryContent(spec: Raw | undefined): spec is Raw {
+  return !!spec && STORY_CONTENT_KEYS.some((k) => spec[k]);
+}
+
+function creativeParts(c: Raw) {
+  return {
+    afs: c.asset_feed_spec as Raw | undefined,
+    spec: c.object_story_spec as Raw | undefined,
+    postId: (c.effective_object_story_id ?? c.object_story_id) as string | undefined,
+  };
+}
+
+/** Con «newPost», ¿hay que leer la publicación porque el creativo no trae su contenido? */
+function postToRebuild(c: Raw, mode: CreativeMode): string | null {
+  const { afs, spec, postId } = creativeParts(c);
+  return mode === "newPost" && !afs && !hasStoryContent(spec) && postId ? postId : null;
+}
+
+/**
+ * Rehace el `object_story_spec` a partir de una publicación existente (texto, enlace, imagen,
+ * video, carrusel y botón). Lo que no se puede rehacer lanza un error explicado.
+ */
+function specFromPost(postId: string, post: Raw, base: Raw | undefined, cta: string | undefined): Raw {
+  const err = (why: string) => new MetaApiError({
+    endpoint: `GET ${postId}`,
+    message: `No se pudo rehacer la publicación ${postId}: ${why}. Usa «Creativo nuevo, misma publicación» para este anuncio.`,
+  });
+  const str = (v: unknown) => (typeof v === "string" && v ? v : undefined);
+  const imageOf = (a: Raw | undefined) => str(((a?.media as Raw | undefined)?.image as Raw | undefined)?.src);
+  const linkOf = (a: Raw | undefined) => str(a?.unshimmed_url) ?? str(a?.url);
+  const isVideo = (a: Raw | undefined) => String(a?.media_type ?? "").toLowerCase() === "video";
+  const targetId = (a: Raw | undefined) => str((a?.target as Raw | undefined)?.id);
+
+  const message = str(post.message);
+  const postCta = post.call_to_action as { type?: string; value?: Raw } | undefined;
+  const att = ((post.attachments as { data?: Raw[] } | undefined)?.data ?? [])[0];
+  const subs = ((att?.subattachments as { data?: Raw[] } | undefined)?.data) ?? [];
+  const link = str(postCta?.value?.link) ?? linkOf(att);
+  const ctaType = str(postCta?.type) ?? cta;
+  const callToAction = (l: string | undefined) => (ctaType && l ? { type: ctaType, value: { link: l } } : undefined);
+
+  // page_id sale del post («PAGINA_POST»); la cuenta de Instagram, del spec original si la trae.
+  const out: Raw = { page_id: str(base?.page_id) ?? postId.split("_")[0] };
+  for (const k of ["instagram_user_id", "instagram_actor_id"]) if (base?.[k]) out[k] = base[k];
+
+  const type = String(att?.type ?? "");
+  if (subs.length > 1 && type !== "multi_share") throw err(`el formato «${type || "álbum"}» no se puede recrear como anuncio`);
+
+  if (subs.length > 1) {
+    // Carrusel.
+    out.link_data = {
+      link: link ?? linkOf(subs[0]), message,
+      child_attachments: subs.map((s) => {
+        const l = linkOf(s) ?? link;
+        return {
+          link: l, name: str(s.title), description: str(s.description), picture: imageOf(s),
+          ...(isVideo(s) && targetId(s) ? { video_id: targetId(s) } : {}),
+          call_to_action: callToAction(l),
+        };
+      }),
+      call_to_action: callToAction(link),
+    };
+  } else if (isVideo(att)) {
+    const videoId = targetId(att);
+    if (!videoId) throw err("no se encontró el video de la publicación");
+    out.video_data = {
+      video_id: videoId, message, title: str(att?.title), link_description: str(att?.description),
+      image_url: imageOf(att), call_to_action: callToAction(link),
+    };
+  } else if (link && (type === "share" || ctaType || str(postCta?.value?.link))) {
+    out.link_data = {
+      link, message, name: str(att?.title), description: str(att?.description), picture: imageOf(att),
+      call_to_action: callToAction(link),
+    };
+  } else if (imageOf(att)) {
+    out.photo_data = { url: imageOf(att), caption: message };
+  } else if (message && !att) {
+    out.text_data = { message };
+  } else {
+    throw err(`el formato «${type || "desconocido"}» no se puede recrear como anuncio`);
+  }
+  return JSON.parse(JSON.stringify(out)) as Raw; // quita los undefined
+}
+
 /**
  * Payload para `POST act_X/adcreatives` a partir del creativo original (misma cuenta: los
  * hashes de imagen y los video_id siguen valiendo). Mismas reglas que el clonador.
+ * `post` es la publicación leída cuando `postToRebuild` lo pidió.
  */
-function buildCreativePayload(c: Record<string, unknown>): Record<string, string> {
-  const p: Record<string, unknown> = {};
-  const afs = c.asset_feed_spec as Record<string, unknown> | undefined;
-  const spec = c.object_story_spec as Record<string, unknown> | undefined;
-  const postId = (c.effective_object_story_id ?? c.object_story_id) as string | undefined;
+function buildCreativePayload(c: Raw, mode: CreativeMode, post?: Raw): Record<string, string> {
+  const p: Raw = {};
+  const { afs, spec, postId } = creativeParts(c);
   if (afs) {
-    // Creativo dinámico: se recrea el feed completo (el post publicado es solo una variante).
-    const a = stripLabelIds(afs) as Record<string, unknown>;
+    // Creativo dinámico: se recrea el feed completo (el post publicado es solo una variante),
+    // así que su publicación siempre es nueva.
+    const a = stripLabelIds(afs) as Raw;
     for (const k of ["reasons_to_shop", "shops_bundle", "additional_data"]) delete a[k]; // solo lectura
-    for (const v of (a.videos as Array<Record<string, unknown>> | undefined) ?? []) delete v.thumbnail_url;
+    for (const v of (a.videos as Raw[] | undefined) ?? []) delete v.thumbnail_url;
     p.asset_feed_spec = a;
     if (spec) p.object_story_spec = spec;
-  } else if (spec) {
-    p.object_story_spec = spec;
-  } else if (postId) {
-    // Anuncio hecho con una publicación existente: creativo nuevo sobre esa misma publicación.
+  } else if (mode === "samePost" && postId) {
+    // Creativo nuevo sobre la misma publicación: conserva el post ID y su prueba social.
     p.object_story_id = postId;
+  } else if (hasStoryContent(spec)) {
+    // Con object_story_spec Meta crea una publicación oculta nueva para el creativo.
+    p.object_story_spec = spec;
+  } else if (postId && post) {
+    p.object_story_spec = specFromPost(postId, post, spec, c.call_to_action_type as string | undefined);
+  } else if (postId) {
+    throw new MetaApiError({ endpoint: `GET ${postId}`, message: `No se pudo leer la publicación ${postId} para rehacerla` });
   } else {
     throw new MetaApiError({ endpoint: "GET creative", message: "El creativo original no tiene contenido que se pueda recrear" });
   }
@@ -705,9 +811,9 @@ function buildCreativePayload(c: Record<string, unknown>): Record<string, string
     if (c[k]) p[k] = c[k];
   }
   // Meta ya no acepta `standard_enhancements` al crear («has been deprecated»): se quita.
-  const dof = c.degrees_of_freedom_spec as { creative_features_spec?: Record<string, unknown> } | undefined;
+  const dof = c.degrees_of_freedom_spec as { creative_features_spec?: Raw } | undefined;
   if (dof) {
-    const d = JSON.parse(JSON.stringify(dof)) as { creative_features_spec?: Record<string, unknown> };
+    const d = JSON.parse(JSON.stringify(dof)) as { creative_features_spec?: Raw };
     if (d.creative_features_spec) {
       delete d.creative_features_spec.standard_enhancements;
       if (Object.keys(d.creative_features_spec).length === 0) delete d.creative_features_spec;
@@ -719,37 +825,68 @@ function buildCreativePayload(c: Record<string, unknown>): Record<string, string
   return out;
 }
 
-/** Lee los creativos originales (una vez por tanda, en Redis) y devuelve su payload o el error. */
+/** Lee los creativos originales (una vez por tanda y modo, en Redis) y devuelve su payload o el error. */
 async function getCreativeTemplates(
-  creativeIds: string[], token: string, stopOnRateLimit: boolean,
+  creativeIds: string[], token: string, mode: CreativeMode, stopOnRateLimit: boolean,
 ): Promise<Map<string, Record<string, string> | MetaApiError>> {
   const out = new Map<string, Record<string, string> | MetaApiError>();
+  const cacheKey = (id: string) => `meta:dup-creative:${mode}:${id}`;
   const missing: string[] = [];
   for (const id of creativeIds) {
-    const cached = await redis.get(`meta:dup-creative:${id}`).catch(() => null);
+    const cached = await redis.get(cacheKey(id)).catch(() => null);
     if (cached) out.set(id, JSON.parse(cached) as Record<string, string>);
     else missing.push(id);
   }
+
+  // 1) Creativos originales.
+  const raws = new Map<string, Raw>();
   for (const group of chunk(missing, BATCH_MAX)) {
     const results = await metaBatch(token, group.map((id) => ({
       method: "GET" as const, relative_url: `${id}?fields=${encodeURIComponent(CREATIVE_GET_FIELDS)}`,
     })));
     for (const [i, r] of results.entries()) {
       const id = group[i];
-      const body = r.body as Record<string, unknown> | null;
+      const body = r.body as Raw | null;
       if (r.code !== 200 || !body || body.error) {
         const err = batchError(r, `GET ${id}`);
         if (stopOnRateLimit && isRateLimitKind(err.kind)) throw err;
         out.set(id, err);
         continue;
       }
-      try {
-        const payload = buildCreativePayload(body);
-        out.set(id, payload);
-        await redis.setex(`meta:dup-creative:${id}`, CREATIVE_TEMPLATE_TTL, JSON.stringify(payload)).catch(() => {});
-      } catch (e) {
-        out.set(id, e instanceof MetaApiError ? e : new MetaApiError({ endpoint: `GET ${id}`, message: String(e) }));
+      raws.set(id, body);
+    }
+  }
+
+  // 2) Publicaciones a rehacer («newPost» sobre anuncios hechos con una publicación existente).
+  const posts = new Map<string, Raw | MetaApiError>();
+  const postIds = [...new Set([...raws.values()].map((c) => postToRebuild(c, mode)).filter((x): x is string => !!x))];
+  for (const group of chunk(postIds, BATCH_MAX)) {
+    const results = await metaBatch(token, group.map((id) => ({
+      method: "GET" as const, relative_url: `${id}?fields=${encodeURIComponent(POST_GET_FIELDS)}`,
+    })));
+    for (const [i, r] of results.entries()) {
+      const body = r.body as Raw | null;
+      if (r.code !== 200 || !body || body.error) {
+        const err = batchError(r, `GET ${group[i]}`);
+        if (stopOnRateLimit && isRateLimitKind(err.kind)) throw err;
+        posts.set(group[i], err);
+      } else {
+        posts.set(group[i], body);
       }
+    }
+  }
+
+  // 3) Payloads.
+  for (const [id, c] of raws) {
+    const pid = postToRebuild(c, mode);
+    const post = pid ? posts.get(pid) : undefined;
+    if (post instanceof MetaApiError) { out.set(id, post); continue; }
+    try {
+      const payload = buildCreativePayload(c, mode, post);
+      out.set(id, payload);
+      await redis.setex(cacheKey(id), CREATIVE_TEMPLATE_TTL, JSON.stringify(payload)).catch(() => {});
+    } catch (e) {
+      out.set(id, e instanceof MetaApiError ? e : new MetaApiError({ endpoint: `GET ${id}`, message: String(e) }));
     }
   }
   return out;
@@ -761,10 +898,10 @@ async function getCreativeTemplates(
  */
 async function createFreshCreatives(
   accountId: string, token: string, items: AdToCreate[],
-  opts: { issues?: DuplicateIssue[]; stopOnRateLimit?: boolean },
+  opts: { issues?: DuplicateIssue[]; stopOnRateLimit?: boolean; creativeMode: CreativeMode },
 ): Promise<Set<AdToCreate>> {
   const dropped = new Set<AdToCreate>();
-  const templates = await getCreativeTemplates([...new Set(items.map((it) => it.creativeId))], token, !!opts.stopOnRateLimit);
+  const templates = await getCreativeTemplates([...new Set(items.map((it) => it.creativeId))], token, opts.creativeMode, !!opts.stopOnRateLimit);
   const fail = (it: AdToCreate, err: MetaApiError) => {
     dropped.add(it);
     opts.issues?.push({ step: "creative", name: it.name, sourceId: it.creativeId, error: err.toJSON() });
@@ -889,10 +1026,55 @@ export async function getAdAccounts(bmId?: string, operationId?: string, skipCac
   return accounts;
 }
 
+// Campos de estructura. updated_time y effective_status permiten el sync incremental
+// (structure-sync.ts): qué cambió desde la última pasada y qué está vivo.
+const CAMPAIGN_FIELDS = "id,name,status,effective_status,updated_time,objective,buying_type,daily_budget,lifetime_budget,budget_remaining,start_time,stop_time,special_ad_categories";
+const ADSET_FIELDS = "id,name,status,effective_status,updated_time,campaign_id,daily_budget,lifetime_budget,optimization_goal,start_time,end_time";
+const AD_FIELDS = "id,name,status,effective_status,updated_time,adset_id,campaign_id,creative{id}";
+
+function toCampaign(c: Record<string, unknown>): MetaCampaign {
+  return { ...(c as unknown as MetaCampaign), is_cbo: !!(c.daily_budget || c.lifetime_budget) };
+}
+function toAd(a: Record<string, unknown> & { creative?: { id: string } }): MetaAd {
+  return {
+    id: a.id as string,
+    name: a.name as string,
+    status: a.status as string,
+    effective_status: a.effective_status as string | undefined,
+    updated_time: a.updated_time as string | undefined,
+    creative_id: a.creative?.id,
+    adset_id: a.adset_id as string | undefined,
+    campaign_id: a.campaign_id as string | undefined,
+  };
+}
+
+export type StructureLevel = "campaigns" | "adsets" | "ads";
+export type StructureRow = MetaCampaign | MetaAdSet | MetaAd;
+export interface MetaFilter { field: string; operator: string; value: unknown }
+
+/**
+ * Lista de un nivel de la cuenta con filtros de Meta, sin cachés ni copia de respaldo:
+ * lo que devuelve es de ahora o falla. La usa el sync incremental de estructura.
+ */
+export async function listStructure(
+  level: StructureLevel, accountId: string, bmId: string | undefined, operationId: string | undefined,
+  filtering: MetaFilter[] | null,
+): Promise<{ rows: StructureRow[]; pages: number }> {
+  const { token } = await getActiveToken(bmId, operationId);
+  const fields = level === "campaigns" ? CAMPAIGN_FIELDS : level === "adsets" ? ADSET_FIELDS : AD_FIELDS;
+  const params: Record<string, string> = { fields, limit: level === "campaigns" ? "100" : "200" };
+  if (filtering) params.filtering = JSON.stringify(filtering);
+  const json = await metaGetAll(`act_${accountId}/${level}`, token, params);
+  const rows = level === "campaigns" ? json.data.map(toCampaign) : level === "ads" ? json.data.map(toAd) : (json.data as MetaAdSet[]);
+  return { rows, pages: json.pages };
+}
+
 export interface MetaCampaign {
   id: string;
   name: string;
   status: string;
+  effective_status?: string;
+  updated_time?: string;
   objective: string;
   buying_type: string;
   daily_budget?: string;
@@ -917,16 +1099,12 @@ export async function getCampaigns(
   if (cached) return JSON.parse(cached);
 
   const { token } = await getActiveToken(bmId, operationId);
-  const fields = "id,name,status,effective_status,objective,buying_type,daily_budget,lifetime_budget,budget_remaining,start_time,stop_time,special_ad_categories";
-  const params: Record<string, string> = { fields, limit: "50" };
+  const params: Record<string, string> = { fields: CAMPAIGN_FIELDS, limit: "50" };
   if (cursor) params.after = cursor;
 
   try {
     const json = await metaGet(`act_${accountId}/campaigns`, token, params);
-    const campaigns: MetaCampaign[] = (json.data ?? []).map((c: Record<string, unknown>) => ({
-      ...c,
-      is_cbo: !!(c.daily_budget || c.lifetime_budget),
-    }));
+    const campaigns: MetaCampaign[] = (json.data ?? []).map(toCampaign);
     const nextCursor: string | null = json.paging?.cursors?.after ?? null;
     const result = { campaigns, nextCursor };
 
@@ -959,6 +1137,8 @@ export interface MetaAdSet {
   id: string;
   name: string;
   status: string;
+  effective_status?: string;
+  updated_time?: string;
   campaign_id?: string;
   daily_budget?: string;
   lifetime_budget?: string;
@@ -981,7 +1161,7 @@ export async function getAdSets(
   if (cached) return JSON.parse(cached);
 
   const { token } = await getActiveToken(bmId, operationId);
-  const fields = "id,name,status,effective_status,campaign_id,daily_budget,lifetime_budget,optimization_goal,start_time,end_time";
+  const fields = ADSET_FIELDS;
   const endpoint = campaignId ? `${campaignId}/adsets` : `act_${accountId}/adsets`;
   try {
     const json = await metaGetAll(endpoint, token, { fields, limit: "200" });
@@ -1002,6 +1182,8 @@ export interface MetaAd {
   id: string;
   name: string;
   status: string;
+  effective_status?: string;
+  updated_time?: string;
   creative_id?: string;
   adset_id?: string;
   campaign_id?: string;
@@ -1024,17 +1206,9 @@ export async function getAds(
 
   const { token } = await getActiveToken(bmId, operationId);
   const endpoint = adsetId ? `${adsetId}/ads` : campaignId ? `${campaignId}/ads` : `act_${accountId}/ads`;
-  const fields = "id,name,status,adset_id,campaign_id,creative{id}";
   try {
-    const json = await metaGetAll(endpoint, token, { fields, limit: "200" });
-    const ads: MetaAd[] = (json.data ?? []).map((a: Record<string, unknown> & { creative?: { id: string } }) => ({
-      id: a.id as string,
-      name: a.name as string,
-      status: a.status as string,
-      creative_id: a.creative?.id,
-      adset_id: a.adset_id as string | undefined,
-      campaign_id: a.campaign_id as string | undefined,
-    }));
+    const json = await metaGetAll(endpoint, token, { fields: AD_FIELDS, limit: "200" });
+    const ads: MetaAd[] = (json.data ?? []).map(toAd);
     await redis.setex(cacheKey, TTL.ads, JSON.stringify(ads));
     await redis.setex(staleKey, STALE_TTL, JSON.stringify(ads));
     return ads;
@@ -1733,10 +1907,10 @@ export async function duplicateAds(
   // Creative ID nuevo: un creativo propio para cada anuncio de este trabajo (cada «vez» es
   // un trabajo distinto, así que ninguna copia comparte creative ID con otra).
   const issues: DuplicateIssue[] = [];
-  if (creativeMode === "new") {
+  if (creativeMode !== "keep") {
     await cb(12, `Creando ${ads.length} creativo${ads.length > 1 ? "s" : ""} nuevo${ads.length > 1 ? "s" : ""}...`);
     const items: AdToCreate[] = ads.map((a) => ({ newId: targetAdsetId, name: a.name, creativeId: a.creativeId, status: "ACTIVE" }));
-    const dropped = await createFreshCreatives(accountId, token, items, { issues });
+    const dropped = await createFreshCreatives(accountId, token, items, { issues, creativeMode });
     ads = items.filter((it) => !dropped.has(it)).map((it) => ({ name: it.name, creativeId: it.creativeId }));
     if (checkCancelled) await checkCancelled();
   }

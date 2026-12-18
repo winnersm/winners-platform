@@ -5,7 +5,7 @@ import { useSearchParams, useRouter } from "next/navigation";
 import {
   RefreshCw, Search, Copy, TrendingUp, Play, Pause, Briefcase, Building2,
   ExternalLink, X, CloudDownload, Loader2, CheckCircle2, AlertTriangle, Columns3,
-  ChevronDown, ChevronLeft, ChevronRight, ArrowDownWideNarrow, ArrowUpNarrowWide, Info, BarChart3,
+  ChevronDown, ChevronLeft, ChevronRight, ArrowDownWideNarrow, ArrowUpNarrowWide, Info, BarChart3, Code2,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -29,6 +29,7 @@ import { MetricsSummary } from "@/components/metrics-summary";
 import { DuplicateAdsModal } from "@/components/duplicate-ads-modal";
 import { ErrorDetails, errorInfoOf, toastApiError, type ErrorInfo } from "@/components/error-details";
 import { openJobsDock } from "@/lib/jobs-dock-events";
+import { SyncDevPanel } from "@/components/sync-dev-panel";
 import { toast } from "sonner";
 
 // ─── Types ────────────────────────────────────────────────────────────────────
@@ -1023,6 +1024,7 @@ function ManagerInner() {
   const [loadingStatus, setLoadingStatus] = useState<Set<string>>(new Set());
   const [bulkBusy, setBulkBusy] = useState(false);
   const [syncProgress, setSyncProgress] = useState<{ step: number; total: number; label: string } | null>(null);
+  const [devOpen, setDevOpen] = useState(false);
   const [error, setError] = useState<ErrorInfo | null>(null);
   // Por nivel: cada uno sincroniza a su ritmo, y al volver a un nivel desde la caché del
   // cliente no hay petición que refresque estos datos.
@@ -1642,6 +1644,13 @@ function ManagerInner() {
             </SelectContent>
           </Select>
           <FreshnessBar freshness={freshness} now={now} loading={loadingData || loadingInsights} onRefresh={refreshFromMeta} datePreset={datePreset} progress={syncProgress} />
+          {accountId && (
+            <Button variant="ghost" size="sm" className="h-7 px-2 text-xs text-muted-foreground max-md:h-10" onClick={() => setDevOpen(true)}
+              title="Ver como desarrollador: qué hace el sync con esta cuenta, qué no ha cambiado y desde cuándo, y por qué.">
+              <Code2 className="h-3.5 w-3.5 md:mr-1" /><span className="max-md:hidden">Ver como desarrollador</span>
+            </Button>
+          )}
+          {accountId && <SyncDevPanel open={devOpen} onOpenChange={setDevOpen} accountId={accountId} accountName={accountName || undefined} />}
         </div>
       </div>
 

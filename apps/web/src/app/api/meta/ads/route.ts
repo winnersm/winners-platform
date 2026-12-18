@@ -7,6 +7,7 @@ import type { MetaAdSet } from "@/lib/meta-api";
 import { errorResponse } from "@/lib/api-error";
 import { MetaApiError, serializeError, userLine } from "@/lib/meta-errors";
 import { markMetaSource } from "@/lib/meta-calls";
+import { refreshStructure } from "@/lib/structure-sync";
 
 // Anuncios de una cuenta (o de un ad set). Misma política que /api/meta/campaigns, y
 // además se renuevan en vivo si la copia va atrasada respecto a ad sets o campañas.
@@ -62,6 +63,12 @@ export async function GET(req: NextRequest) {
     const whole = !!behind || (!adsetId && !campaignId);
     let backup: MetaAd[] | null = null;
     try {
+      // Lista de la cuenta: sync incremental (lo cambiado y lo vivo, mezclado con la copia).
+      if (op && whole) {
+        const origin = behind ? "Copia atrasada respecto a ad sets o campañas" : refresh ? "Sincronizar (anuncios)" : "Copia vencida (al abrir)";
+        const { rows } = await refreshStructure(op, { id: accountId, bmId }, "ads", { origin });
+        return NextResponse.json({ ads: pick(rows as MetaAd[]), syncedAt: new Date(), source: "meta" });
+      }
       const ads = whole
         ? await getAds(accountId, undefined, bmId, op, { force: live })
         : await getAds(accountId, adsetId ?? undefined, bmId, op, { force: live, campaignId: campaignId ?? undefined });

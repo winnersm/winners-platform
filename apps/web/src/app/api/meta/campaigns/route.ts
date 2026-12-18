@@ -7,6 +7,7 @@ import { syncQueue, JOB_TYPES } from "@/lib/queue";
 import { errorResponse } from "@/lib/api-error";
 import { serializeError, userLine } from "@/lib/meta-errors";
 import { markMetaSource } from "@/lib/meta-calls";
+import { refreshStructure } from "@/lib/structure-sync";
 
 // Campañas de una cuenta.
 //  - Normal: copia de DB (el servidor la renueva a las 5:30, 12:00 y 17:30); si es vieja, Meta en vivo.
@@ -44,6 +45,13 @@ export async function GET(req: NextRequest) {
             });
           } catch { /* sin cola: el refresco en vivo basta */ }
         }
+      }
+      // Lista de la cuenta: sync incremental (lo cambiado y lo vivo, mezclado con la copia).
+      if (op && !cursor) {
+        const { rows } = await refreshStructure(op, { id: accountId, bmId }, "campaigns", {
+          origin: refresh ? "Sincronizar todas las cuentas" : "Copia vencida (al abrir)",
+        });
+        return NextResponse.json({ campaigns: rows, nextCursor: null, syncedAt: new Date(), source: "meta" });
       }
       const result = await getCampaigns(accountId, cursor, bmId, op, { force: refresh });
       return NextResponse.json({ ...result, syncedAt: new Date(), source: result.stale ? "cache" : "meta" });

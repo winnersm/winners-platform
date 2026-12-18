@@ -1,15 +1,19 @@
 import { Prisma } from "@winners/db";
 import { prisma } from "@winners/db";
 import {
-  getAdAccounts, getCampaigns, getAdSets, getAds, getInsights, getAccountCooldown, isStaleResult,
-  type MetaAdAccount, type MetaCampaign, type MetaAdSet, type MetaAd, type MetaInsights,
+  getAdAccounts, getInsights, getAccountCooldown, isStaleResult,
+  type MetaAdAccount, type MetaInsights, type StructureLevel,
 } from "@/lib/meta-api";
 import { serializeError } from "@/lib/meta-errors";
+import { countMetaCalls } from "@/lib/meta-calls";
+import { refreshStructure, pushTrace } from "@/lib/structure-sync";
 
 // Calendario de pasadas (hora Colombia):
-//  - Estructura y «hoy»: 5:30, 12:00 y 17:30.
-//  - Ayer, 7 y 14 días: cada día a las 5:00.
-//  - 30 días: los lunes a las 5:00.
+//  - Estructura y «hoy»: 5:30 (estructura completa), 12:00 y 17:30 (estructura incremental,
+//    ver structure-sync.ts).
+//  - Ayer, 7 y 14 días: cada día a las 5:20, después de Rendimiento (5:10): un periodo
+//    cerrado en el que la cuenta gastó 0 no se pide a Meta.
+//  - 30 días: los lunes a las 5:20.
 // Una copia vale hasta su siguiente pasada (con margen), así que entre pasadas solo se
 // pide a Meta con «Sincronizar con Meta».
 export const LISTING_PRESETS = ["today"];
@@ -144,6 +148,35 @@ async function upsertSnapshot(operationId: string, accountId: string, kind: stri
   });
 }
 
+// Periodos cerrados: su gasto ya no cambia en el día. «hoy» nunca se salta: Rendimiento
+// lo lee cada hora y una cuenta pudo empezar a gastar después.
+const CLOSED_PRESETS = ["yesterday", "last_7d", "last_14d", "last_30d"];
+
+/**
+ * ¿Gastó 0 la cuenta en este periodo cerrado? Lo dice Rendimiento (AccountInsightSnapshot),
+ * pero solo si lo leyó hoy: una lectura de ayer es de otro periodo. Sin dato, se pide a Meta.
+ */
+async function closedPeriodWithoutSpend(operationId: string, accountId: string, preset: string): Promise<{ skip: boolean; reason: string }> {
+  if (!CLOSED_PRESETS.includes(preset)) return { skip: false, reason: preset === "today" ? "«hoy» siempre se pide" : "periodo sin regla de ahorro" };
+  try {
+    const [row, op] = await Promise.all([
+      prisma.accountInsightSnapshot.findUnique({
+        where: { accountId_operationId_datePreset: { accountId, operationId, datePreset: preset } },
+        select: { spend: true, syncedAt: true },
+      }),
+      prisma.operation.findUnique({ where: { id: operationId }, select: { timezone: true } }),
+    ]);
+    if (!row) return { skip: false, reason: "Rendimiento no tiene dato de este periodo" };
+    const day = (d: Date) => new Intl.DateTimeFormat("sv-SE", { timeZone: op?.timezone ?? "America/Bogota" }).format(d);
+    const read = `${day(row.syncedAt)} ${hhmmBogota(row.syncedAt)}`;
+    if (day(row.syncedAt) !== day(new Date())) return { skip: false, reason: `el dato de Rendimiento no es de hoy (leído ${read})` };
+    if (row.spend > 0) return { skip: false, reason: `la cuenta gastó ${row.spend.toFixed(2)} en el periodo (Rendimiento, ${read})` };
+    return { skip: true, reason: `gasto 0 en el periodo según Rendimiento (leído ${read})` };
+  } catch {
+    return { skip: false, reason: "no se pudo consultar Rendimiento" };
+  }
+}
+
 // Sincroniza estructura + insights de UNA cuenta → snapshots en DB.
 // force: saltarse el caché de Redis (lo pide «Traer de Meta»). Sin force, la
 // estructura y los insights de "hoy" se piden frescos igualmente; el resto de
@@ -151,8 +184,9 @@ async function upsertSnapshot(operationId: string, accountId: string, kind: stri
 // structure=false: solo métricas (pasadas de datos históricos).
 export async function syncListingsForAccount(
   operationId: string, account: { id: string; bmId: string }, presets: string[] = LISTING_PRESETS,
-  opts: { force?: boolean; scope?: SyncScope; structure?: boolean } = {},
+  opts: { force?: boolean; scope?: SyncScope; structure?: boolean; fullStructure?: boolean; origin?: string } = {},
 ): Promise<{ skipped?: string }> {
+  const origin = opts.origin ?? "Sincronización";
   const scope = opts.scope ?? "all";
   const doLight = scope !== "deep";
   const doDeep = scope !== "light";
@@ -168,51 +202,53 @@ export async function syncListingsForAccount(
     return { skipped: cd.reason ?? "cuota alta" };
   }
 
-  // Campañas: todas (paginando por cursor).
-  if (doLight && structure) try {
-    const all: MetaCampaign[] = [];
-    let cursor: string | undefined = undefined;
-    let stale = false;
-    do {
-      const r = await getCampaigns(rawId, cursor, bmId, operationId, { force: true });
-      stale ||= !!r.stale;
-      all.push(...r.campaigns);
-      cursor = r.nextCursor ?? undefined;
-    } while (cursor);
-    await saveUnlessStale(operationId, rawId, "campaigns", "", all, stale);
-  } catch (e) { logSyncError("campañas", rawId, e); /* conservar snapshot anterior */ }
-
-  // Adsets (todos de la cuenta — traen campaign_id para filtrar por campaña).
-  // Van con las campañas: ambos niveles deben mostrar datos de la misma pasada.
-  if (doLight && structure) {
-    await wait(200);
-    try {
-      const adsets: MetaAdSet[] = await getAdSets(rawId, undefined, bmId, operationId, { force: true });
-      await saveUnlessStale(operationId, rawId, "adsets", "", adsets);
-    } catch (e) { logSyncError("adsets", rawId, e); }
-    await wait(200);
-  }
-
-  if (doDeep && structure) {
-    // Ads (todos de la cuenta — traen adset_id para filtrar por adset).
-    try {
-      const ads: MetaAd[] = await getAds(rawId, undefined, bmId, operationId, { force: true });
-      await saveUnlessStale(operationId, rawId, "ads", "", ads);
-    } catch (e) { logSyncError("ads", rawId, e); }
-    await wait(200);
+  // Estructura: incremental salvo la pasada completa de las 5:30 (structure-sync.ts).
+  // Los niveles van en orden: un hijo relee lo que cuelga de un padre que cambió de estado.
+  if (structure) {
+    const levels: StructureLevel[] = [...(doLight ? ["campaigns", "adsets"] as const : []), ...(doDeep ? ["ads"] as const : [])];
+    for (const level of levels) {
+      try {
+        await refreshStructure(operationId, { id: rawId, bmId }, level, { origin, full: opts.fullStructure });
+      } catch (e) { logSyncError(level, rawId, e); /* conservar snapshot anterior */ }
+      await wait(200);
+    }
   }
 
   // Insights por nivel × preset.
   for (const preset of presets) {
-    for (const level of ["campaign", "adset", "ad"] as const) {
-      if (level === "ad" ? !doDeep : !doLight) continue;
-      try {
-        const force = opts.force || preset === "today";
-        const ins: MetaInsights[] = await getInsights(rawId, level, preset, bmId, operationId, { force });
-        await saveUnlessStale(operationId, rawId, `ins:${level}`, preset, ins);
-      } catch (e) { logSyncError(`insights ${level}/${preset}`, rawId, e); }
-      await wait(200);
+    const levels = (["campaign", "adset", "ad"] as const).filter((l) => (l === "ad" ? doDeep : doLight));
+    if (!levels.length) continue;
+    const started = Date.now();
+    const at = new Date(started).toISOString();
+    const skip = await closedPeriodWithoutSpend(operationId, rawId, preset);
+    if (skip.skip) {
+      // Sin gasto en el periodo no hay métricas que pedir: copia vacía, sin llamar a Meta.
+      for (const level of levels) await upsertSnapshot(operationId, rawId, `ins:${level}`, preset, []);
+      await pushTrace(operationId, rawId, {
+        kind: "métricas", at, origin, preset, action: "saltado", reason: skip.reason,
+        levels: levels.map((level) => ({ level, rows: 0 })), calls: 0, ms: Date.now() - started,
+      });
+      continue;
     }
+    const done: Array<{ level: string; rows?: number; error?: string }> = [];
+    const { calls } = await countMetaCalls(async () => {
+      for (const level of levels) {
+        try {
+          const force = opts.force || preset === "today";
+          const ins: MetaInsights[] = await getInsights(rawId, level, preset, bmId, operationId, { force });
+          await saveUnlessStale(operationId, rawId, `ins:${level}`, preset, ins);
+          done.push({ level, rows: ins.length, ...(isStaleResult(ins) ? { error: "Meta limitó la cuenta: se conserva la copia" } : {}) });
+        } catch (e) {
+          logSyncError(`insights ${level}/${preset}`, rawId, e);
+          done.push({ level, error: serializeError(e).title });
+        }
+        await wait(200);
+      }
+    });
+    await pushTrace(operationId, rawId, {
+      kind: "métricas", at, origin, preset, action: done.some((d) => d.error) ? "error" : "pedido", reason: skip.reason,
+      levels: done, calls, ms: Date.now() - started,
+    });
   }
   return {};
 }
@@ -236,24 +272,26 @@ export async function patchListingSnapshotStatus(
 
 export async function syncListingsForOperation(
   operationId: string, presets: string[] = LISTING_PRESETS, scope: SyncScope = "all", structure = true,
+  pass: { fullStructure?: boolean; origin?: string } = {},
 ): Promise<number> {
   let accounts: MetaAdAccount[];
   try { accounts = await getAdAccounts(undefined, operationId); }
   catch { return 0; }
   const active = accounts.filter((a) => a.account_status === 1);
   for (const a of active) {
-    await syncListingsForAccount(operationId, { id: a.id, bmId: a.bmId }, presets, { scope, structure, force: !structure });
+    await syncListingsForAccount(operationId, { id: a.id, bmId: a.bmId }, presets, { scope, structure, force: !structure, ...pass });
   }
   return active.length;
 }
 
 export async function syncAllListings(
   scope: SyncScope = "all", presets: string[] = LISTING_PRESETS, structure = true,
+  pass: { fullStructure?: boolean; origin?: string } = {},
 ): Promise<void> {
   const ops = await prisma.operation.findMany({ where: { active: true }, select: { id: true, name: true } });
   for (const op of ops) {
     try {
-      const n = await syncListingsForOperation(op.id, presets, scope, structure);
+      const n = await syncListingsForOperation(op.id, presets, scope, structure, pass);
       console.log(`[listing-sync] ${op.name}: ${n} cuentas sincronizadas`);
     } catch (e) {
       console.error(`[listing-sync] ${op.name} falló:`, e);

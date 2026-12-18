@@ -2,27 +2,32 @@
 
 import { Label } from "@/components/ui/label";
 
-export type CreativeMode = "keep" | "new";
+export type CreativeMode = "keep" | "samePost" | "newPost";
 
 const OPTIONS: Array<{ value: CreativeMode; title: string; hint: string }> = [
   {
     value: "keep",
-    title: "Mantener el creative ID",
-    hint: "Los anuncios copiados usan el mismo creativo y la misma publicación (conservan la prueba social).",
+    title: "Mantener creativo y publicación",
+    hint: "Los anuncios copiados usan el mismo creative ID y el mismo post ID (conservan la prueba social).",
   },
   {
-    value: "new",
-    title: "Cambiar el creative ID",
-    hint: "Cada anuncio de cada copia lleva un creativo nuevo con el mismo contenido: ninguna copia comparte creative ID.",
+    value: "samePost",
+    title: "Creativo nuevo, misma publicación",
+    hint: "Cada anuncio de cada copia lleva su propio creative ID, pero sobre la misma publicación: el post ID y la prueba social se conservan.",
+  },
+  {
+    value: "newPost",
+    title: "Creativo y publicación nuevos",
+    hint: "Cada anuncio de cada copia lleva su propio creative ID y una publicación nueva con el mismo contenido: cambia también el post ID.",
   },
 ];
 
-/** Elección al duplicar: reutilizar el creativo original o crear uno nuevo por copia. */
+/** Elección al duplicar: reutilizar el creativo original o crear uno nuevo (con o sin publicación nueva) por copia. */
 export function CreativeModeField({ value, onChange }: { value: CreativeMode; onChange: (v: CreativeMode) => void }) {
   return (
     <div className="space-y-1.5">
-      <Label>Creative ID</Label>
-      <div role="radiogroup" aria-label="Creative ID" className="grid gap-2 sm:grid-cols-2">
+      <Label>Creative ID y post ID</Label>
+      <div role="radiogroup" aria-label="Creative ID y post ID" className="grid gap-2 sm:grid-cols-3">
         {OPTIONS.map((o) => (
           <label
             key={o.value}
@@ -41,11 +46,17 @@ export function CreativeModeField({ value, onChange }: { value: CreativeMode; on
           </label>
         ))}
       </div>
-      {value === "new" && (
+      {value === "samePost" && (
         <p className="text-[11px] text-muted-foreground">
-          Cada creativo nuevo genera una publicación nueva, sin reacciones ni comentarios (si el anuncio original
-          usa una publicación ya existente, se conserva esa publicación). Crear cada creativo suma una llamada a Meta
-          por anuncio.
+          Los creativos dinámicos (varias variantes de texto o medios) no pueden reutilizar la publicación: en esos se
+          crea una nueva. Crear cada creativo suma una llamada a Meta por anuncio.
+        </p>
+      )}
+      {value === "newPost" && (
+        <p className="text-[11px] text-muted-foreground">
+          Las publicaciones nuevas empiezan sin reacciones ni comentarios. Si el anuncio original usa una publicación ya
+          existente, se rehace a partir de ella (texto, enlace, imagen o video, carrusel y botón); si su formato no se
+          puede rehacer, ese anuncio queda como incidencia. Crear cada creativo suma una llamada a Meta por anuncio.
         </p>
       )}
     </div>

@@ -3,7 +3,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { auth } from "@/lib/auth";
 import { prisma } from "@winners/db";
 import { duplicationsQueue, JOB_TYPES } from "@/lib/queue";
-import { invalidateDuplicationSource } from "@/lib/meta-api";
+import { invalidateDuplicationSource, normalizeCreativeMode } from "@/lib/meta-api";
 import { getActiveOperationId } from "@/lib/operation";
 import { DUPLICATE_LIMITS } from "@/lib/duplicate-limits";
 import { badRequest, errorResponse } from "@/lib/api-error";
@@ -30,8 +30,8 @@ const schema = z.object({
   /** Número de la primera copia. El nombre lleva {numero} donde va la cifra. */
   startAt: z.number().int().min(0).max(1_000_000).default(1),
   bmId: z.string().optional(),
-  /** «keep»: los anuncios reutilizan el creative ID original. «new»: uno nuevo por anuncio y copia. */
-  creativeMode: z.enum(["keep", "new"]).default("keep"),
+  /** «keep»: mismo creative ID. «samePost»: creative ID nuevo, misma publicación. «newPost»: creative ID y publicación nuevos. */
+  creativeMode: z.enum(["keep", "samePost", "newPost", "new"]).default("keep").transform(normalizeCreativeMode),
 });
 
 export async function POST(req: NextRequest) {

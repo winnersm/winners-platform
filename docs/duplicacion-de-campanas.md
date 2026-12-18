@@ -235,7 +235,12 @@ Reintentos de esta fase:
 La petición lleva `creativeMode` (también las de duplicar ad sets y anuncios):
 
 - `keep` (por defecto): cada anuncio nuevo reutiliza el `creative_id` del original, por lo que conserva la publicación y la prueba social.
-- `new`: justo antes de crear cada anuncio se crea un creativo nuevo (`POST act_{cuenta}/adcreatives`, en batches de 2) con el contenido del original: `object_story_spec`, `asset_feed_spec`, `url_tags`, etc. Si el original solo tiene una publicación existente (`object_story_id`), el creativo nuevo apunta a esa publicación. Cada anuncio de cada copia recibe su propio `creative_id`: 50 copias son 50 creative IDs distintos. La lectura del creativo original se guarda en Redis (`meta:dup-creative:<creativeId>`, 30 minutos) para que la tanda no la repita. Al reanudar, solo se crean creativos para los anuncios que aún faltan. Un creativo que no se pudo crear queda como incidencia con `step: "creative"` y su anuncio no se crea.
+- `samePost` y `newPost` crean, justo antes de cada anuncio, un creativo nuevo (`POST act_{cuenta}/adcreatives`, en batches de 2). Cada anuncio de cada copia recibe su propio `creative_id`: 50 copias son 50 creative IDs distintos.
+- `samePost`: el creativo nuevo apunta a la misma publicación (`object_story_id` = `effective_object_story_id` del original), así que el post ID y la prueba social se conservan. Excepción: los creativos dinámicos (`asset_feed_spec`) se recrean completos y su publicación es nueva.
+- `newPost`: el creativo nuevo lleva el contenido del original (`object_story_spec`, `asset_feed_spec`, `url_tags`, etc.) y Meta crea una publicación oculta nueva, con otro post ID. Si el original se hizo con una publicación existente (sin contenido en `object_story_spec`), se lee la publicación (`GET {post_id}?fields=message,call_to_action,attachments{…}`) y se rehace el `object_story_spec`: texto, enlace, imagen (`picture` / `photo_data.url`), video (`video_id` + miniatura), carrusel (`child_attachments`) y botón. Un álbum de fotos u otro formato que no se pueda rehacer queda como incidencia y ese anuncio no se crea.
+- `new` es el valor antiguo y se trata como `newPost`.
+
+Detalles comunes de `samePost` y `newPost`: la lectura del creativo original se guarda en Redis (`meta:dup-creative:<modo>:<creativeId>`, 30 minutos) para que la tanda no la repita. Al reanudar, solo se crean creativos para los anuncios que aún faltan. Un creativo que no se pudo crear queda como incidencia con `step: "creative"` y su anuncio no se crea.
 
 Se crean en batches de 2:
 

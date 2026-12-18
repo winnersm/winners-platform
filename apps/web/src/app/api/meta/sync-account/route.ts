@@ -9,10 +9,12 @@ import { saveListingSnapshot } from "@/lib/listing-sync";
 import { errorResponse } from "@/lib/api-error";
 import { MetaApiError } from "@/lib/meta-errors";
 import { markMetaSource } from "@/lib/meta-calls";
+import { refreshStructure } from "@/lib/structure-sync";
 
 // «Sincronizar con Meta» de UNA cuenta, paso a paso para que la UI muestre el progreso.
-// Cada paso lee la lista COMPLETA de la cuenta en vivo (sin cachés), la guarda como copia
-// vigente en la DB y la devuelve tal cual. El general de todas las cuentas lo hace el job.
+// Cada paso renueva el nivel con el sync incremental (lo cambiado y lo vivo, mezclado con
+// la copia; completo si toca, ver structure-sync.ts), lo guarda como copia vigente y
+// devuelve la lista completa. El general de todas las cuentas lo hace el job.
 //   step=campaigns | adsets | ads
 // Las métricas van por /api/meta/insights?refresh=true, que ya las guarda.
 // Si Meta limita la cuenta y solo queda la copia de respaldo, el paso falla: no se guarda
@@ -32,6 +34,15 @@ export async function GET(req: NextRequest) {
   const op = (await getActiveOperationId()) ?? undefined;
 
   try {
+    if (op) {
+      const level = step as "campaigns" | "adsets" | "ads";
+      if (level === "campaigns") await invalidateAccountCaches(accountId);
+      const { rows, trace } = await refreshStructure(op, { id: accountId, bmId }, level, { origin: "Sincronizar (cuenta)" });
+      return NextResponse.json({
+        [level]: rows, count: rows.length, syncedAt: new Date(), source: "meta",
+        sync: { mode: trace.mode, calls: trace.calls, added: trace.added, updated: trace.updated, removed: trace.removed },
+      });
+    }
     if (step === "campaigns") {
       await invalidateAccountCaches(accountId); // solo el primer paso; los demás ya van con force
       const all: MetaCampaign[] = [];

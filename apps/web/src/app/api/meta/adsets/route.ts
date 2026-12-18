@@ -6,6 +6,7 @@ import { readSnapshotWithAge, saveListingSnapshot, behindParent } from "@/lib/li
 import { errorResponse } from "@/lib/api-error";
 import { MetaApiError, serializeError, userLine } from "@/lib/meta-errors";
 import { markMetaSource } from "@/lib/meta-calls";
+import { refreshStructure } from "@/lib/structure-sync";
 
 // Ad sets de una cuenta (o de una campaña). Misma política que /api/meta/campaigns:
 // copia de DB si es reciente y no va atrasada respecto a las campañas; si no, Meta en
@@ -50,6 +51,12 @@ export async function GET(req: NextRequest) {
     const byCampaign = campaignId && !behind ? campaignId : undefined;
     let backup: MetaAdSet[] | null = null;
     try {
+      // Lista de la cuenta: sync incremental (lo cambiado y lo vivo, mezclado con la copia).
+      if (op && !byCampaign) {
+        const origin = behind ? "Copia atrasada respecto a campañas" : refresh ? "Sincronizar (ad sets)" : "Copia vencida (al abrir)";
+        const { rows } = await refreshStructure(op, { id: accountId, bmId }, "adsets", { origin });
+        return NextResponse.json({ adsets: pick(rows as MetaAdSet[]), syncedAt: new Date(), source: "meta" });
+      }
       const adsets = await getAdSets(accountId, byCampaign, bmId, op, { force: live });
       if (live && isStaleResult(adsets)) {
         backup = adsets;

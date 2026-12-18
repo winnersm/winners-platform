@@ -3,6 +3,7 @@ import { auth } from "@/lib/auth";
 import { prisma } from "@winners/db";
 import { duplicationsQueue, JOB_TYPES } from "@/lib/queue";
 import { z } from "zod";
+import { normalizeCreativeMode } from "@/lib/meta-api";
 
 const schema = z.object({
   ads: z.array(z.object({ name: z.string(), creativeId: z.string() })).min(1),
@@ -12,7 +13,7 @@ const schema = z.object({
   accountId: z.string().min(1),
   count: z.number().int().min(1).max(20).default(1),
   bmId: z.string().optional(),
-  creativeMode: z.enum(["keep", "new"]).default("keep"),
+  creativeMode: z.enum(["keep", "samePost", "newPost", "new"]).default("keep").transform(normalizeCreativeMode),
 });
 
 export async function POST(req: NextRequest) {
