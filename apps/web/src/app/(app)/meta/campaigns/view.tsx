@@ -166,7 +166,7 @@ function ago(iso: string | null, now: number): string {
 
 /** Cada cuánto renueva el servidor las métricas de un periodo (hora Colombia). */
 function syncPlan(datePreset: string): { everyMin: number; label: string } {
-  if (datePreset === "today") return { everyMin: 12 * 60, label: "se actualiza a las 5:30, 12:00 y 17:30" };
+  if (datePreset === "today") return { everyMin: 12 * 60, label: "se actualiza a las 5:30, 12:00 y 17:30, y al abrir si Rendimiento tiene un gasto más reciente" };
   if (datePreset === "last_30d") return { everyMin: 7 * 24 * 60, label: "se actualiza cada 7 días" };
   if (datePreset === "last_month") return { everyMin: 24 * 60, label: "se consulta a Meta al abrirlo" };
   return { everyMin: 24 * 60, label: "se actualiza cada día a las 5:00" };

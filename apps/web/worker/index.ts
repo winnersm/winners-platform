@@ -82,9 +82,9 @@ async function processSyncJob(bullJob: BullJob) {
       console.log("[worker] SYNC_DASHBOARD: sincronizando dashboards de todas las operaciones...");
       return syncAllDashboards((bullJob.data as { presets?: string[] } | undefined)?.presets);
     case JOB_TYPES.SYNC_LISTINGS: {
-      const d = bullJob.data as { scope?: "light" | "deep" | "all"; presets?: string[]; structure?: boolean; fullStructure?: boolean; origin?: string } | undefined;
+      const d = bullJob.data as { scope?: "light" | "deep" | "all"; presets?: string[]; structure?: boolean; fullStructure?: boolean; origin?: string; catchUp?: string[] } | undefined;
       console.log(`[worker] SYNC_LISTINGS: listados de todas las operaciones (${d?.presets?.join(", ") ?? "hoy"}${d?.fullStructure ? ", estructura completa" : ""})...`);
-      return syncAllListings(d?.scope ?? "all", d?.presets, d?.structure, { fullStructure: d?.fullStructure, origin: d?.origin ?? "Programada" });
+      return syncAllListings(d?.scope ?? "all", d?.presets, d?.structure, { fullStructure: d?.fullStructure, origin: d?.origin ?? "Programada", catchUp: d?.catchUp });
     }
     case JOB_TYPES.SYNC_FANPAGES:
       console.log("[worker] SYNC_FANPAGES: sincronizando fanpages de todas las operaciones...");
@@ -428,9 +428,10 @@ console.log("[worker] Listo: colas 'duplications' (trabajos de usuario) y 'syncs
     await syncQueue.upsertJobScheduler("sync-listings-full-0530", { pattern: "30 5 * * *", tz: bogota }, today("Programada 5:30 (completa)", true));
     await syncQueue.upsertJobScheduler("sync-listings-today-1200", { pattern: "0 12 * * *", tz: bogota }, today("Programada 12:00"));
     await syncQueue.upsertJobScheduler("sync-listings-today-1730", { pattern: "30 17 * * *", tz: bogota }, today("Programada 17:30"));
-    // Datos históricos, solo métricas: ayer, 7 y 14 días cada día; 30 días cada 7 días (lunes).
+    // Datos históricos, solo métricas: ayer, 7 y 14 días cada día; 30 días cada 7 días (lunes);
+    // la diaria recupera además las copias de 30 días vencidas (cuentas que el lunes no estaban activas).
     // A las 5:20, después de Rendimiento (5:10): un periodo sin gasto no se pide a Meta.
-    await syncQueue.upsertJobScheduler("sync-listings-history-daily", { pattern: "20 5 * * *", tz: bogota }, { name: JOB_TYPES.SYNC_LISTINGS, data: { scope: "all", presets: DAILY_HISTORY_PRESETS, structure: false, origin: "Programada 5:20 (históricos)" }, opts });
+    await syncQueue.upsertJobScheduler("sync-listings-history-daily", { pattern: "20 5 * * *", tz: bogota }, { name: JOB_TYPES.SYNC_LISTINGS, data: { scope: "all", presets: DAILY_HISTORY_PRESETS, catchUp: WEEKLY_HISTORY_PRESETS, structure: false, origin: "Programada 5:20 (históricos)" }, opts });
     await syncQueue.upsertJobScheduler("sync-listings-history-weekly", { pattern: "20 5 * * 1", tz: bogota }, { name: JOB_TYPES.SYNC_LISTINGS, data: { scope: "all", presets: WEEKLY_HISTORY_PRESETS, structure: false, origin: "Programada 5:20 (30 días, lunes)" }, opts });
     // Fanpages: una vez al día a las 5:00 AM (hora Colombia); el botón "Sincronizar" cubre lo urgente.
     await syncQueue.upsertJobScheduler("sync-fanpages", { pattern: "0 5 * * *", tz: "America/Bogota" }, { name: JOB_TYPES.SYNC_FANPAGES, opts });

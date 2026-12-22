@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { auth } from "@/lib/auth";
 import { getInsights, isStaleResult, type MetaInsights } from "@/lib/meta-api";
 import { getActiveOperationId } from "@/lib/operation";
-import { readSnapshotWithAge, saveListingSnapshot, behindParent } from "@/lib/listing-sync";
+import { readSnapshotWithAge, saveListingSnapshot, behindParent, behindDashboard } from "@/lib/listing-sync";
 import { errorResponse } from "@/lib/api-error";
 import { MetaApiError, serializeError, userLine } from "@/lib/meta-errors";
 import { markMetaSource } from "@/lib/meta-calls";
@@ -11,6 +11,7 @@ import { markMetaSource } from "@/lib/meta-calls";
 // DB si es reciente; si no, Meta en vivo; refresh=true salta los cachés.
 // Una copia reciente pero más vieja que la de su nivel superior (p. ej. anuncios de las
 // 5:30 con ad sets de las 7:20) se renueva en vivo: si no, los totales no cuadran.
+// Lo mismo con «hoy» si Rendimiento tiene una lectura más reciente y con otro gasto.
 // Con refresh=true o al renovar, lo que no sea de ahora (copia de respaldo por límite de
 // Meta) se devuelve marcado stale y no se guarda.
 export async function GET(req: NextRequest) {
@@ -33,7 +34,9 @@ export async function GET(req: NextRequest) {
 
   try {
     const snap = op ? await readSnapshotWithAge<MetaInsights[]>(op, accountId, kind, datePreset) : null;
-    const behind = snap?.fresh && !refresh && op ? await behindParent(op, accountId, kind, datePreset, snap.syncedAt) : null;
+    const behind = snap?.fresh && !refresh && op
+      ? (await behindParent(op, accountId, kind, datePreset, snap.syncedAt)) ?? (await behindDashboard(op, accountId, datePreset, snap))
+      : null;
     const staleSnap = (info: ReturnType<typeof serializeError>) => {
       const title = behind?.title ?? info.title;
       return NextResponse.json({

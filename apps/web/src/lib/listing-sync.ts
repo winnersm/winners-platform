@@ -13,9 +13,11 @@ import { refreshStructure, pushTrace } from "@/lib/structure-sync";
 //    ver structure-sync.ts).
 //  - Ayer, 7 y 14 días: cada día a las 5:20, después de Rendimiento (5:10): un periodo
 //    cerrado en el que la cuenta gastó 0 no se pide a Meta.
-//  - 30 días: los lunes a las 5:20.
+//  - 30 días: los lunes a las 5:20. La pasada diaria de las 5:20 recupera además las copias
+//    vencidas (p. ej. una cuenta que el lunes tenía un pago pendiente y ya está activa).
 // Una copia vale hasta su siguiente pasada (con margen), así que entre pasadas solo se
-// pide a Meta con «Sincronizar con Meta».
+// pide a Meta con «Sincronizar con Meta» o, en «hoy», al abrir Campañas si Rendimiento va por
+// delante (behindDashboard).
 export const LISTING_PRESETS = ["today"];
 export const DAILY_HISTORY_PRESETS = ["yesterday", "last_7d", "last_14d"];
 export const WEEKLY_HISTORY_PRESETS = ["last_30d"];
@@ -135,6 +137,41 @@ export async function behindParent(
   return {
     parentAt,
     title: `Datos de las ${hhmmBogota(syncedAt)}; el nivel superior es de las ${hhmmBogota(parentAt)}`,
+    cooling: cd.seconds > 0 ? (cd.reason ?? "cuota alta") : null,
+  };
+}
+
+// Rendimiento lee «hoy» cada hora; con más de esto se considera atrasado y no sirve de aviso.
+const DASHBOARD_FRESH_MS = 90 * 60 * 1000;
+
+/**
+ * ¿Rendimiento tiene una lectura de «hoy» más reciente que esta copia y con otro gasto?
+ * Mismo formato que behindParent. Solo cuenta si Rendimiento está al día (leído hoy y en la
+ * última hora y media). Tras renovar, la copia pasa a ser la más nueva: como mucho se pide
+ * a Meta una vez por nivel entre lecturas de Rendimiento.
+ */
+export async function behindDashboard(
+  operationId: string, accountId: string, datePreset: string, snap: { data: MetaInsights[]; syncedAt: Date },
+): Promise<{ parentAt: Date; title: string; cooling: string | null } | null> {
+  if (datePreset !== "today") return null;
+  const rawId = accountId.replace("act_", "");
+  const [row, op] = await Promise.all([
+    prisma.accountInsightSnapshot.findUnique({
+      where: { accountId_operationId_datePreset: { accountId: rawId, operationId, datePreset } },
+      select: { spend: true, syncedAt: true },
+    }),
+    prisma.operation.findUnique({ where: { id: operationId }, select: { timezone: true } }),
+  ]);
+  if (!row || row.syncedAt <= snap.syncedAt) return null;
+  const day = (d: Date) => new Intl.DateTimeFormat("sv-SE", { timeZone: op?.timezone ?? "America/Bogota" }).format(d);
+  const now = new Date();
+  if (now.getTime() - row.syncedAt.getTime() > DASHBOARD_FRESH_MS || day(row.syncedAt) !== day(now)) return null;
+  const spend = snap.data.reduce((sum, i) => sum + (parseFloat(i.spend ?? "0") || 0), 0);
+  if (Math.abs(row.spend - spend) < 0.01) return null;
+  const cd = await getAccountCooldown(rawId);
+  return {
+    parentAt: row.syncedAt,
+    title: `Datos de las ${hhmmBogota(snap.syncedAt)}; Rendimiento es de las ${hhmmBogota(row.syncedAt)}`,
     cooling: cd.seconds > 0 ? (cd.reason ?? "cuota alta") : null,
   };
 }
@@ -270,29 +307,71 @@ export async function patchListingSnapshotStatus(
   if (changed) await prisma.listingSnapshot.update({ where, data: { data: arr as unknown as Prisma.InputJsonValue } });
 }
 
+/** Opciones de una pasada programada. catchUp: periodos que se piden solo si su copia está vencida. */
+export interface ListingPass { fullStructure?: boolean; origin?: string; catchUp?: string[] }
+
+/** ¿Falta o está vencida la copia de métricas de este periodo en algún nivel? */
+async function insightsExpired(operationId: string, accountId: string, preset: string): Promise<boolean> {
+  const kinds = ["ins:campaign", "ins:adset", "ins:ad"];
+  const vigentes = await prisma.listingSnapshot.count({
+    where: {
+      operationId, accountId, kind: { in: kinds }, datePreset: preset,
+      syncedAt: { gt: new Date(Date.now() - listingMaxAgeMs(preset)) },
+    },
+  });
+  return vigentes < kinds.length;
+}
+
+// Estados de cuenta de Meta, para explicar en el registro por qué se omite una.
+const ACCOUNT_STATUS: Record<number, string> = {
+  2: "deshabilitada", 3: "pago pendiente", 7: "en revisión de riesgo", 8: "liquidación pendiente",
+  9: "en periodo de gracia", 100: "cierre pendiente", 101: "cerrada",
+};
+
 export async function syncListingsForOperation(
   operationId: string, presets: string[] = LISTING_PRESETS, scope: SyncScope = "all", structure = true,
-  pass: { fullStructure?: boolean; origin?: string } = {},
-): Promise<number> {
-  let accounts: MetaAdAccount[];
-  try { accounts = await getAdAccounts(undefined, operationId); }
-  catch { return 0; }
-  const active = accounts.filter((a) => a.account_status === 1);
-  for (const a of active) {
-    await syncListingsForAccount(operationId, { id: a.id, bmId: a.bmId }, presets, { scope, structure, force: !structure, ...pass });
+  { catchUp = [], ...pass }: ListingPass = {},
+): Promise<{ synced: number; skipped: string[]; recovered: string[] }> {
+  const accounts: MetaAdAccount[] = await getAdAccounts(undefined, operationId);
+  const skipped: string[] = [];
+  const recovered: string[] = [];
+  let synced = 0;
+  for (const a of accounts) {
+    const rawId = a.id.replace("act_", "");
+    const label = `${a.name} (${rawId})`;
+    if (a.account_status !== 1) {
+      skipped.push(`${label}: ${ACCOUNT_STATUS[a.account_status] ?? "no activa"} (estado ${a.account_status})`);
+      continue;
+    }
+    const account = { id: a.id, bmId: a.bmId };
+    const r = await syncListingsForAccount(operationId, account, presets, { scope, structure, force: !structure, ...pass });
+    if (r.skipped) { skipped.push(`${label}: ${r.skipped}`); continue; }
+    synced++;
+    // Se mira después de lo demás: los lunes la pasada de 30 días corre a la vez y suele ir por delante.
+    for (const preset of catchUp) {
+      if (!(await insightsExpired(operationId, rawId, preset))) continue;
+      const c = await syncListingsForAccount(operationId, account, [preset], {
+        structure: false, force: true, origin: `${pass.origin ?? "Programada"}: copia vencida`,
+      });
+      if (c.skipped) skipped.push(`${label}, ${preset}: ${c.skipped}`);
+      else if (await insightsExpired(operationId, rawId, preset)) skipped.push(`${label}, ${preset}: no se pudo renovar la copia vencida`);
+      else recovered.push(`${label}, ${preset}`);
+    }
   }
-  return active.length;
+  return { synced, skipped, recovered };
 }
 
 export async function syncAllListings(
   scope: SyncScope = "all", presets: string[] = LISTING_PRESETS, structure = true,
-  pass: { fullStructure?: boolean; origin?: string } = {},
+  pass: ListingPass = {},
 ): Promise<void> {
   const ops = await prisma.operation.findMany({ where: { active: true }, select: { id: true, name: true } });
   for (const op of ops) {
     try {
-      const n = await syncListingsForOperation(op.id, presets, scope, structure, pass);
-      console.log(`[listing-sync] ${op.name}: ${n} cuentas sincronizadas`);
+      const r = await syncListingsForOperation(op.id, presets, scope, structure, pass);
+      console.log(`[listing-sync] ${op.name} (${presets.join(", ")}): ${r.synced} cuentas sincronizadas, ${r.skipped.length} omitidas`);
+      for (const s of r.skipped) console.log(`[listing-sync] ${op.name} omitida: ${s}`);
+      for (const s of r.recovered) console.log(`[listing-sync] ${op.name} copia vencida renovada: ${s}`);
     } catch (e) {
       console.error(`[listing-sync] ${op.name} falló:`, e);
     }
